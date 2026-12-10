@@ -1,7 +1,7 @@
 {
   "source": "framework (R package)",
-  "ref": "v2.1.0",
-  "commit": "b802721207d0f9f318301b008bc1c39c104620dc",
+  "ref": "v2.1.10",
+  "commit": "bebe0b44c00df088813d32432959d2e8c03bb561",
   "files": {
     "internal/adopt/rules.json": {
       "source": "inst/adopt/rules.json",
@@ -13,15 +13,15 @@
     },
     "internal/spec/schema/layer.v1.json": {
       "source": "inst/schema/layer.v1.json",
-      "sha256": "2f403177e5340e1fdd1c36bbfd0f68420002dc2b1f8b3f8e866d407ef9c5f449"
+      "sha256": "db8da8a9db9f7570b6bbf04f397e3ad194fc66f422077fcdec2551247fb0e470"
     },
     "internal/spec/schema/layers.v1.json": {
       "source": "inst/schema/layers.v1.json",
-      "sha256": "9d80faabc8f4001e9160b6b648ea69939a706fd1e55dc87d93bd77207528ab55"
+      "sha256": "3cbef68f72cda3f005ada9935a797acc65164768d9f6de682f3a5b90c87fea66"
     },
     "internal/spec/schema/spec.v1.json": {
       "source": "inst/schema/spec.v1.json",
-      "sha256": "1a4bd871d0e2cb5719ba915d37fc4b47253d60f1200731699a114590adec3780"
+      "sha256": "df3422bd1b193c9c7461320d3198912f7aaf2797a1d6f45a6407c9579d105c4c"
     },
     "internal/spec/testdata/conformance/README.md": {
       "source": "inst/conformance/README.md",

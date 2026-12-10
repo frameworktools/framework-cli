@@ -563,16 +563,19 @@ func TestFilesRefuseGitPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.View.Files = map[string]struct {
-		Content  string `json:"content"`
-		Template bool   `json:"template"`
-	}{".Git/config": {Content: "[core]\n\tfsmonitor = touch pwned\n"}}
-	dir := filepath.Join(t.TempDir(), "proj")
-	if _, err := Scaffold(r, Options{Dir: dir, Headless: true}); err == nil || !strings.Contains(err.Error(), ".Git/config") {
-		t.Fatalf("got %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".Git", "config")); err == nil {
-		t.Error("wrote .Git/config")
+	// Windows drops trailing dots and spaces, so .git. and ".git " are .git
+	for _, name := range []string{".Git/config", "sub/.git/hooks/pre-commit", ".git./config", ".git ./config"} {
+		r.View.Files = map[string]struct {
+			Content  string `json:"content"`
+			Template bool   `json:"template"`
+		}{name: {Content: "[core]\n\tfsmonitor = touch pwned\n"}}
+		dir := filepath.Join(t.TempDir(), "proj")
+		if _, err := Scaffold(r, Options{Dir: dir, Headless: true}); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s: got %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err == nil {
+			t.Errorf("wrote %s", name)
+		}
 	}
 }
 

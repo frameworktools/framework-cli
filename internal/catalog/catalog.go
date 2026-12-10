@@ -128,7 +128,7 @@ func Problems(data map[string]any) []string {
 		case path == "":
 			out = append(out, where+": missing path")
 		case !safePath(path):
-			out = append(out, fmt.Sprintf("%s: path '%s' must be relative and stay inside the project", where, path))
+			out = append(out, fmt.Sprintf("%s: path '%s' must be relative, stay inside the project, and stay out of .git", where, path))
 		}
 		if v, has := entry["type"]; has {
 			if s, ok := v.(string); !ok || !contains(Types, s) {
@@ -160,12 +160,19 @@ func Problems(data map[string]any) []string {
 	return out
 }
 
+// gitSegment is a path segment that names a .git folder: any letter case,
+// and with the trailing dots and spaces Windows drops.
+var gitSegment = regexp.MustCompile(`^(?i)\.git[. ]*$`)
+
+// safePath is a relative path that stays inside the project and out of any
+// .git folder, where a file such as .git/config or .git/hooks/* would make
+// git run commands. It matches R's .spec_is_safe_path().
 func safePath(p string) bool {
 	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || strings.Contains(p, `\`) || regexp.MustCompile(`^[A-Za-z]:`).MatchString(p) {
 		return false
 	}
 	for _, seg := range strings.Split(p, "/") {
-		if seg == ".." {
+		if seg == ".." || gitSegment.MatchString(seg) {
 			return false
 		}
 	}

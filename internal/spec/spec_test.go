@@ -84,3 +84,32 @@ func TestPublishingLayersRejectStoredSecrets(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// The schemas from framework 2.1.10 refuse a path into .git, where a file
+// such as .git/config or a hook would make git run commands
+func TestSchemasRefuseGitPaths(t *testing.T) {
+	layers := func(layer string) []byte {
+		return []byte(`{"spec_version":1,"name":"A","layers":[{"kind":"project","layer":` + layer + `}]}`)
+	}
+	for _, p := range []string{".git", ".git/hooks", ".GIT/config", "sub/.Git/x", ".git./config", ".git ./config"} {
+		q := strings.ReplaceAll(p, `"`, `\"`)
+		for _, layer := range []string{
+			`{"directories":{"x":"` + q + `"}}`,
+			`{"render_dirs":{"x":"` + q + `"}}`,
+			`{"files":{"` + q + `":{"content":"x"}}}`,
+			`{"extra_directories":{"x":{"path":"` + q + `"}}}`,
+		} {
+			if _, err := Parse(layers(layer)); err == nil {
+				t.Errorf("Parse accepted %s", layer)
+			}
+		}
+		if err := ValidateResolved(map[string]any{"directories": map[string]any{"x": p}}); err == nil || !strings.Contains(err.Error(), "'/directories/x': '") {
+			t.Errorf("ValidateResolved accepted %q: %v", p, err)
+		}
+	}
+	for _, p := range []string{".github/workflows", ".gitignore", "x.git", "a.git/b", ".gitkeep"} {
+		if _, err := Parse(layers(`{"directories":{"x":"` + p + `"},"files":{"` + p + `/f":{"content":"x"}}}`)); err != nil {
+			t.Errorf("Parse refused %q: %v", p, err)
+		}
+	}
+}

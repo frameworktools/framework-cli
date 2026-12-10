@@ -198,3 +198,19 @@ func TestRowProblems(t *testing.T) {
 		t.Error(p)
 	}
 }
+
+// A data path stays out of .git, in any case and with Windows' dropped
+// trailing dots and spaces, as R's .spec_is_safe_path() checks
+func TestProblemsRefuseGitPaths(t *testing.T) {
+	for _, p := range []string{".git/config", ".GIT/hooks/pre-commit", "sub/.Git/x", ".git", ".git./config", ".git . /x"} {
+		got := Problems(map[string]any{"inputs.raw": map[string]any{"path": p}})
+		if len(got) != 1 || !strings.Contains(got[0], "stay out of .git") {
+			t.Errorf("%q: %v", p, got)
+		}
+	}
+	for _, p := range []string{".github/data.csv", ".gitignore", "inputs/x.git", "inputs/.gitkeep", "a.git/x.csv"} {
+		if got := Problems(map[string]any{"inputs.raw": map[string]any{"path": p}}); len(got) != 0 {
+			t.Errorf("%q: %v", p, got)
+		}
+	}
+}

@@ -135,6 +135,9 @@ func (s *scaffolder) checkTarget() error {
 	return nil
 }
 
+// gitSegment is a path segment that names a .git folder.
+var gitSegment = regexp.MustCompile(`^(?i)\.git[. ]*$`)
+
 // write creates rel inside the project folder.
 func (s *scaffolder) write(rel, content string, mode os.FileMode) error {
 	clean := path.Clean(rel)
@@ -142,9 +145,10 @@ func (s *scaffolder) write(rel, content string, mode os.FileMode) error {
 		return fmt.Errorf("refusing to write outside the project: %s", rel)
 	}
 	// git runs .git/config's core.fsmonitor and .git/hooks at the first
-	// commit, and case-insensitive volumes read .GIT as .git
+	// commit, case-insensitive volumes read .GIT as .git, and Windows drops
+	// trailing dots and spaces, so .git. is .git there
 	for _, part := range strings.Split(clean, "/") {
-		if strings.EqualFold(part, ".git") {
+		if gitSegment.MatchString(part) {
 			return fmt.Errorf("refusing to write inside .git: %s", rel)
 		}
 	}
