@@ -73,6 +73,19 @@ func excluded(s string) bool {
 	return strings.HasPrefix(s, ".env.") || strings.HasSuffix(s, ".pem") || strings.HasSuffix(s, ".key")
 }
 
+// osJunk is a file an operating system leaves in folders: Finder's
+// .DS_Store, Icon\r, and ._ AppleDouble files, and Explorer's Thumbs.db,
+// ehthumbs.db, and desktop.ini. A local scan skips them, and whole folders
+// so named, at every depth, so they never mark a skill edited. It matches
+// R's .skill_os_junk(). Bundles from Framework Cloud aren't filtered.
+func osJunk(name string) bool {
+	switch strings.ToLower(name) {
+	case ".ds_store", "thumbs.db", "ehthumbs.db", "desktop.ini", "icon\r":
+		return true
+	}
+	return strings.HasPrefix(name, "._")
+}
+
 var pathPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
 
 func Validate(files []File) error {
@@ -239,6 +252,13 @@ func Scan(root string) ([]File, error) {
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if p != root && osJunk(d.Name()) {
+			// Before the symlink, size, and exclusion checks, as R's scan
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("skill symlinks are unsupported")
