@@ -40,7 +40,7 @@ With `--json`, stderr receives a single JSON object to present to the user:
 Verification codes expire after 20 minutes. Once approved, stdout emits the same account summary object as `fw status --json`.
 
 > [!WARNING]
-> Never paste an API token into an agent prompt or pass a token as a command-line flag. `fw` rejects token flags because command arguments appear in shell history and process tables. In CI or headless automation, pipe a token on standard input: `fw login --with-token --yes < token.txt`.
+> Never paste an API token into an agent prompt or pass a token as a command-line flag. `fw` rejects token flags because command arguments appear in shell history and process tables. In CI or headless automation, pipe a token on standard input: `fw login --with-token --yes < token.txt`, or set `FW_CLOUD_TOKEN` from the CI secret store together with `FW_CLOUD_URL`. `fw` sends `FW_CLOUD_TOKEN` only to the server `FW_CLOUD_URL`, `--url`, or a saved login names.
 
 ## JSON output
 

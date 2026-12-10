@@ -40,7 +40,7 @@ Plain `http://` URLs are permitted only for `localhost` and loopback addresses.
 | Variable | Purpose |
 |---|---|
 | `FW_CLOUD_URL` | Default Framework Cloud server URL when `--url` is omitted |
-| `FW_CLOUD_TOKEN` | Personal API token overriding stored keyring or file tokens |
+| `FW_CLOUD_TOKEN` | Personal API token overriding stored keyring or file tokens. Sent only to the server `--url`, `FW_CLOUD_URL`, or your last login names |
 | `FW_TOKEN_FILE` | Path to a file containing the API token (disables keyring lookup when set) |
 | `FW_CONFIG_HOME` | Configuration directory for `fw` (default `~/.config/framework`) |
 | `FW_RSCRIPT` | Path to the `Rscript` executable |
@@ -53,4 +53,4 @@ Keyring entries are scoped per server host. `FW_CLOUD_TOKEN` and `FW_TOKEN_FILE`
 Project `.env` files store `FW_PROJECT_TOKEN` and `FW_CLOUD_URL`, written by `fw new`, `fw adopt --cloud`, or `fw project link`. `FW_CLOUD_URL` is always the server that issued the token; a different value is replaced. Other lines are kept. `fw` refuses to write a token into a `.env` file tracked by Git.
 
 > [!TIP]
-> In CI pipelines, pass `FW_CLOUD_TOKEN` (for account commands) from your CI secret store, and write `FW_PROJECT_TOKEN` (for project commands) to the project's `.env`, rather than running `fw login`.
+> In CI pipelines, pass `FW_CLOUD_TOKEN` (for account commands) from your CI secret store, and write `FW_PROJECT_TOKEN` (for project commands) to the project's `.env`, rather than running `fw login`. A CI runner has no saved login, so set `FW_CLOUD_URL` too, such as `FW_CLOUD_URL=https://framework.pub`. Without it, or `--url`, `fw` stops with "no Framework Cloud server is chosen" and sends the token nowhere.
