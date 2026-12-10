@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.10
 
 - Security: `FW_CLOUD_TOKEN` and `FW_TOKEN_FILE` go only to the server the user scope names: `--url`, `FW_CLOUD_URL` in the environment, or the saved login. A server named in a project's `.env`, layers, or `.framework/skills.lock.json` no longer gets them. A server URL from the lock or layers that isn't a valid server URL, such as plain http to a remote host, gets no token at all.
 - CI: a runner with `FW_CLOUD_TOKEN` and no saved login now needs `FW_CLOUD_URL` (or `--url`), such as `FW_CLOUD_URL=https://framework.pub`. Without it, fw stops with "no Framework Cloud server is chosen" and sends the token nowhere.
