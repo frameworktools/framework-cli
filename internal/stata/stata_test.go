@@ -590,9 +590,10 @@ func TestScaffoldGitRunsNoHooks(t *testing.T) {
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\ntouch '"+marker+"-hook'\n"), 0o755) // #nosec G306 -- a test hook
+	_ = os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\ntouch '"+filepath.ToSlash(marker)+"-hook'\n"), 0o755) // #nosec G306 -- a test hook
 	cfg := filepath.Join(tmp, "gitconfig")
-	_ = os.WriteFile(cfg, []byte("[user]\n\tname = Test\n\temail = test@example.edu\n[core]\n\tfsmonitor = touch '"+marker+"-fsmonitor'\n\thooksPath = "+hooks+"\n"), 0o644)
+	// Forward slashes: a gitconfig value reads a backslash as an escape
+	_ = os.WriteFile(cfg, []byte("[user]\n\tname = Test\n\temail = test@example.edu\n[core]\n\tfsmonitor = touch '"+filepath.ToSlash(marker)+"-fsmonitor'\n\thooksPath = "+filepath.ToSlash(hooks)+"\n"), 0o644)
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	scaffold(t, `{"spec_version":1,"name":"G","layers":[{"kind":"project","layer":{"language":"stata"}}]}`, false)
