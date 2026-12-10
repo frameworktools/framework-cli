@@ -321,3 +321,132 @@ func TestS3DeclaredVisibilityCheckedFirst(t *testing.T) {
 		t.Fatal("called AWS before checking the settings:\n", string(calls))
 	}
 }
+
+// Secrets and repository metadata in a published folder stay home
+func TestPublishLeavesOutSecrets(t *testing.T) {
+	srv := fakeCloud(t)
+	h := newHarness(t, nil)
+	root := linkedProject(t, h, srv.URL)
+	write(t, root, "_site/index.html", "<html>site</html>")
+	write(t, root, "_site/.nojekyll", "")
+	for _, secret := range []string{".env", ".env.local", ".Renviron", ".git/config", ".framework/skills.lock.json", "deploy.pem", "keys/id_ed25519", "server.key", ".netrc"} {
+		write(t, root, "_site/"+secret, "FW_PROJECT_TOKEN=proj-tok")
+	}
+	if _, errOut, err := h.run(t, "", "publish", "_site", "--yes"); err != nil {
+		t.Fatal(err, errOut)
+	}
+	if got := strings.Join(zipNames(t, lastUpload["data"]), ","); got != ".nojekyll,index.html" {
+		t.Errorf("Cloud upload: %s", got)
+	}
+
+	dest := t.TempDir()
+	write(t, root, "settings.yml", "publish:\n  destinations:\n    lab: {driver: folder, path: "+filepath.ToSlash(dest)+", visibility: private}\n")
+	if _, errOut, err := h.run(t, "", "publish", "_site", "--to", "lab", "--yes"); err != nil {
+		t.Fatal(err, errOut)
+	}
+	_ = filepath.WalkDir(dest, func(p string, d os.DirEntry, _ error) error {
+		if d != nil && (d.Name() == ".env" || d.Name() == ".git" || d.Name() == ".Renviron" || strings.HasSuffix(d.Name(), ".pem")) {
+			t.Errorf("published %s", p)
+		}
+		return nil
+	})
+}
+
+// A folder destination inside the folder being published is refused
+func TestPublishRefusesADestinationInsideTheSource(t *testing.T) {
+	srv := fakeCloud(t)
+	h := newHarness(t, nil)
+	root := linkedProject(t, h, srv.URL)
+	write(t, root, "_site/index.html", "<html>site</html>")
+	write(t, root, "settings.yml", "publish:\n  destinations:\n    inside: {driver: folder, path: _site/out, visibility: private}\n")
+	if _, _, err := h.run(t, "", "publish", "_site", "--to", "inside", "--yes"); err == nil || !strings.Contains(err.Error(), "inside") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "_site", "out")); err == nil {
+		t.Error("wrote into the source")
+	}
+}
+
+// Cloud takes any folder: the static bundle's reserved names and its
+// entrypoint spelling don't apply
+func TestCloudFolderPublishSkipsStaticRules(t *testing.T) {
+	srv := fakeCloud(t)
+	h := newHarness(t, nil)
+	root := linkedProject(t, h, srv.URL)
+	write(t, root, "_site/index.html", "<html>site</html>")
+	write(t, root, "_site/v/2026/index.html", "<html>2026</html>")
+	write(t, root, "_site/artifact.json", "{}")
+	if _, errOut, err := h.run(t, "", "publish", "_site", "--yes"); err != nil {
+		t.Fatalf("reserved names: %v\n%s", err, errOut)
+	}
+	if _, errOut, err := h.run(t, "", "publish", "_site", "--yes", "--entrypoint", "./index.html"); err != nil || lastUpload["entrypoint"] != "index.html" {
+		t.Fatalf("./index.html: %v %q\n%s", err, lastUpload["entrypoint"], errOut)
+	}
+}
+
+// A static destination takes ./index.html as index.html
+func TestStaticFolderEntrypointIsCleaned(t *testing.T) {
+	srv := fakeCloud(t)
+	h := newHarness(t, nil)
+	root := linkedProject(t, h, srv.URL)
+	write(t, root, "_site/index.html", "<html>site</html>")
+	dest := t.TempDir()
+	write(t, root, "settings.yml", "publish:\n  destinations:\n    lab: {driver: folder, path: "+filepath.ToSlash(dest)+", visibility: private}\n")
+	if _, errOut, err := h.run(t, "", "publish", "_site", "--to", "lab", "--entrypoint", "./index.html", "--yes"); err != nil {
+		t.Fatal(err, errOut)
+	}
+}
+
+// The unversioned copy loses files the new version doesn't have; the v/
+// archives are kept
+func TestS3SyncDeletesStaleLatestFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\necho '{\"PolicyStatus\":{\"IsPublic\":true}}'\n"
+	if e := os.WriteFile(filepath.Join(bin, "aws"), []byte(script), 0700); e != nil { // #nosec G306 -- the fake aws CLI must be executable
+		t.Fatal(e)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	h := newHarness(t, nil)
+	srv := fakeCloud(t)
+	root := linkedProject(t, h, srv.URL)
+	write(t, root, "settings.yml", "publish:\n  default: bucket\n  destinations:\n    bucket: {driver: s3, bucket: results, prefix: site, visibility: public}\n")
+	write(t, root, "report.html", "<p>results</p>")
+	if _, errOut, e := h.run(t, "", "publish", "report.html", "--yes"); e != nil {
+		t.Fatal(e, errOut)
+	}
+	calls, _ := os.ReadFile(log)
+	var deletes []string
+	for _, line := range strings.Split(string(calls), "\n") {
+		if strings.HasPrefix(line, "s3 sync") && strings.Contains(line, "--delete") {
+			deletes = append(deletes, line)
+		}
+	}
+	if len(deletes) != 1 || !strings.Contains(deletes[0], "/report s3://results/site/report/ ") || !strings.Contains(deletes[0], "--exclude v/*") {
+		t.Fatalf("sync calls:\n%s", calls)
+	}
+}
+
+// A path through a symbolic link into a private folder is private
+func TestPublishFollowsLinksIntoPrivateFolders(t *testing.T) {
+	srv := fakeCloud(t)
+	h := newHarness(t, nil)
+	root := linkedProject(t, h, srv.URL)
+	write(t, root, "inputs/private/table.html", "<html>secret</html>")
+	write(t, root, "inputs/private/site/index.html", "<html>secret</html>")
+	if err := os.Symlink(filepath.Join(root, "inputs", "private"), filepath.Join(root, "shared")); err != nil {
+		t.Skip(err)
+	}
+	lastUpload = nil
+	for _, path := range []string{"shared/table.html", "shared/site"} {
+		if _, _, err := h.run(t, "", "publish", path, "--yes"); exitCode(err) != exitPrivate {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if lastUpload != nil {
+		t.Errorf("uploaded %v", lastUpload)
+	}
+}

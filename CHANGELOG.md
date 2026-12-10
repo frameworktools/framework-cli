@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Security: `FW_CLOUD_TOKEN` and `FW_TOKEN_FILE` go only to the server the user scope names: `--url`, `FW_CLOUD_URL` in the environment, or the saved login. A server named in a project's `.env`, layers, or `.framework/skills.lock.json` no longer gets them. A server URL from the lock or layers that isn't a valid server URL, such as plain http to a remote host, gets no token at all.
+- Security: `fw new` for Stata refuses a layer file inside `.git` (any letter case), and its git commands run with no fsmonitor command and no hooks.
+- Security: `fw new --github` clones only an `https://github.com/OWNER/REPO` URL, and passes it after `--`.
+- Publishing leaves out secrets and metadata: `.git`, `.framework`, `.env` and `.env.*`, `.Renviron`, `.Rhistory`, `.netrc`, `.npmrc`, `.pypirc`, `.ssh`, `.aws`, `.gnupg`, SSH private keys, and `*.pem`, `*.key`, `*.p12`, and `*.pfx` files. A folder destination inside the folder being published is refused.
+- A path through a symbolic link into a folder named private needs `--include-private`, as the folder's own path does.
+- Folder publishing replaces `<slug>/` only when it is empty or holds an earlier artifact, and writes the site's `index.html` and `index.json` only when fw wrote them.
+- Republishing unchanged files to a folder, S3, or GitHub keeps the version. The generated page no longer holds the build time.
+- S3 publishing removes files the new version doesn't have from the unversioned copy. The `v/` archives are kept.
+- Publishing a folder to Framework Cloud no longer applies the static bundle's rules: a top-level `v/` or `artifact.json` is allowed. `--entrypoint ./index.html` works for every destination.
+- Linking a project writes `.env` with mode 0600, even when it existed with another mode, and checks that git doesn't track `.env` before asking for a pull token.
+- `fw data pull` refuses, with a warning, registry entries that fail the catalog's checks or are named as a group of other entries or inside one. `--json` lists them under `entries.refused`.
+
 ## 0.8.9
 
 - New: `fw artifacts flatten SLUG` keeps only an artifact's newest version, as version 1, and deletes the older versions for good. It asks first, defaulting to No, and needs `--yes` without a terminal. Inside a linked project it uses the project token; `--project` uses your login. Needs a Framework Cloud server with the flatten API.

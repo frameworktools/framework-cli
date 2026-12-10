@@ -336,6 +336,17 @@ func newHarness(t *testing.T, env map[string]string) *harness {
 	}}
 }
 
+// setEnv sets one environment variable for the harness's app.
+func (h *harness) setEnv(key, value string) {
+	prev := h.app.getenv
+	h.app.getenv = func(k string) string {
+		if k == key {
+			return value
+		}
+		return prev(k)
+	}
+}
+
 func (h *harness) run(t *testing.T, stdin string, args ...string) (string, string, error) {
 	t.Helper()
 	h.app.stdin = strings.NewReader(stdin)

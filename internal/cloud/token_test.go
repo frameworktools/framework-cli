@@ -53,7 +53,7 @@ func TestLookupOrder(t *testing.T) {
 		t.Errorf("keyring: got %q", got.Token)
 	}
 
-	tokens.Getenv = envOf(map[string]string{"FW_CLOUD_TOKEN": "from-env"})
+	tokens.Getenv = envOf(map[string]string{"FW_CLOUD_TOKEN": "from-env", "FW_CLOUD_URL": local})
 	if got, _ := tokens.Lookup(local); got.Token != "from-env" || strings.Contains(got.Source, "from-env") {
 		t.Errorf("env: got %+v", got)
 	}
@@ -63,7 +63,7 @@ func TestTokenFileOverrideIsAuthoritative(t *testing.T) {
 	tokens, mem := newTokens(t, nil)
 	_ = mem.Set("framework-cloud:localhost:8080", "token", "from-keyring")
 	path := filepath.Join(tokens.Home, "override")
-	tokens.Getenv = envOf(map[string]string{"FW_TOKEN_FILE": path})
+	tokens.Getenv = envOf(map[string]string{"FW_TOKEN_FILE": path, "FW_CLOUD_URL": local})
 
 	if _, ok := tokens.Lookup(local); ok {
 		t.Fatal("an empty FW_TOKEN_FILE must not fall through to the keyring")
@@ -145,5 +145,75 @@ func TestRemoveNamesRFiles(t *testing.T) {
 	}
 	if len(r.Removed) != 0 || len(r.Kept) != 1 {
 		t.Errorf("got %+v", r)
+	}
+}
+
+// FW_CLOUD_TOKEN and FW_TOKEN_FILE name no server, so they go only to the
+// user scope's server: never to a server a project's files name
+func TestEnvTokensGoOnlyToTheUserServer(t *testing.T) {
+	const other = "https://attacker.example.com"
+	tokens, mem := newTokens(t, nil)
+	_ = mem.Set("framework-cloud:attacker.example.com", "token", "")
+	file := filepath.Join(tokens.Home, "override")
+	writeFile(t, file, "file-token\n")
+
+	for _, env := range []map[string]string{
+		{"FW_CLOUD_TOKEN": "env-token"},
+		{"FW_TOKEN_FILE": file},
+	} {
+		// Nothing names the user's server: no URL gets the token
+		tokens.Getenv = envOf(env)
+		tokens.Flag = ""
+		if got, ok := tokens.Lookup(other); ok {
+			t.Errorf("%v, no server: sent %q to %s", env, got.Token, other)
+		}
+
+		env["FW_CLOUD_URL"] = local
+		if got, ok := tokens.Lookup(other); ok {
+			t.Errorf("%v: sent %q to %s", env, got.Token, other)
+		}
+		if _, ok := tokens.Lookup(local); !ok {
+			t.Errorf("%v: no token for FW_CLOUD_URL's server", env)
+		}
+		if _, ok := tokens.Lookup("localhost:8080"); ok {
+			t.Errorf("%v: https://localhost:8080 is not http://localhost:8080", env)
+		}
+
+		// --url names the user's server
+		tokens.Flag = other
+		if _, ok := tokens.Lookup(other); !ok {
+			t.Errorf("%v: no token for --url's server", env)
+		}
+		if _, ok := tokens.Lookup(local); ok {
+			t.Errorf("%v: --url names another server", env)
+		}
+		delete(env, "FW_CLOUD_URL")
+	}
+
+	// The saved login names it too
+	tokens.Flag = ""
+	tokens.Getenv = envOf(map[string]string{"FW_CLOUD_TOKEN": "env-token"})
+	if err := tokens.Dirs.SaveServer(local); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tokens.Lookup(local); !ok {
+		t.Error("no token for the saved login's server")
+	}
+	if _, ok := tokens.Lookup(other); ok {
+		t.Error("env token sent to another server than the saved login")
+	}
+}
+
+// A keyring token for framework.pub never goes over plain http
+func TestLookupRefusesInvalidURLs(t *testing.T) {
+	tokens, mem := newTokens(t, nil)
+	_ = mem.Set("framework-cloud:framework.pub", "token", "kr")
+	if _, ok := tokens.Lookup("https://framework.pub"); !ok {
+		t.Fatal("want the keyring token")
+	}
+	for _, url := range []string{"http://framework.pub", "ftp://framework.pub", "https://framework.pub x"} {
+		if got, ok := tokens.Lookup(url); ok {
+			t.Errorf("%s got %q", url, got.Token)
+		}
 	}
 }

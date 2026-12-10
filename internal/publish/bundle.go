@@ -41,6 +41,9 @@ type Bundle struct {
 	Sources  []string
 }
 
+// now is the clock, for tests.
+var now = time.Now
+
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 func Slug(s string) string {
@@ -54,7 +57,7 @@ func Build(files map[string]string, slug, title, description, kind, original, ge
 	if err != nil {
 		return nil, err
 	}
-	b := &Bundle{Dir: dir, Manifest: Manifest{Schema: "framework.bundle/v1", Slug: slug, Title: title, Kind: kind, Entrypoint: "index.html", Original: original, CreatedAt: time.Now().UTC().Format(time.RFC3339), Generator: generator}}
+	b := &Bundle{Dir: dir, Manifest: Manifest{Schema: "framework.bundle/v1", Slug: slug, Title: title, Kind: kind, Entrypoint: "index.html", Original: original, CreatedAt: now().UTC().Format(time.RFC3339), Generator: generator}}
 	if description != "" {
 		b.Manifest.Description = &description
 	}
@@ -105,7 +108,11 @@ func Build(files map[string]string, slug, title, description, kind, original, ge
 				}
 			}
 		}
-		payload, _ := json.Marshal(map[string]any{"manifest": b.Manifest, "representation": representation})
+		// The page leaves out the build time, so unchanged files build the
+		// same page and a republish keeps its version
+		shown := b.Manifest
+		shown.CreatedAt = ""
+		payload, _ := json.Marshal(map[string]any{"manifest": shown, "representation": representation})
 		page := strings.ReplaceAll(reader, "__FRAMEWORK_TITLE__", html.EscapeString(title))
 		page = strings.ReplaceAll(page, "__FRAMEWORK_ARTIFACT__", string(payload))
 		if reader == "" {

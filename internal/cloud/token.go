@@ -26,11 +26,18 @@ const keyringAccount = "token"
 //  3. the keyring (and the legacy service, for framework.pub)
 //  4. the token file in fw's folder, then in R's folder
 //  5. ~/.secrets/framework/token, for framework.pub only
+//
+// FW_CLOUD_TOKEN and FW_TOKEN_FILE name no server, so they are sent only to
+// the server the user scope resolves to: Flag (--url), FW_CLOUD_URL in the
+// process environment, or the saved login. A server named by a project's
+// files never gets them unless it is that server.
 type Tokens struct {
 	Getenv  config.Env
 	Dirs    config.Dirs
 	Keyring keyring.Store
 	Home    string
+	// Flag is the command's --url, when it has one.
+	Flag string
 }
 
 // Found is a token and a description of where it came from. Source never
@@ -44,12 +51,45 @@ func (t Tokens) legacyFile() string {
 	return filepath.Join(t.Home, ".secrets", "framework", "token")
 }
 
-// Lookup returns the token for url, or ok=false when there is none.
-func (t Tokens) Lookup(url string) (Found, bool) {
-	if token := strings.TrimSpace(t.Getenv("FW_CLOUD_TOKEN")); token != "" {
-		return Found{token, "the FW_CLOUD_TOKEN environment variable"}, true
+// envServer is the server FW_CLOUD_TOKEN and FW_TOKEN_FILE belong to, or
+// "" when nothing names one.
+func (t Tokens) envServer() string {
+	server, err := Resolver{Flag: t.Flag, Getenv: t.Getenv, Dirs: t.Dirs}.Resolve(UserScope)
+	if err != nil {
+		return ""
 	}
-	if override := t.Getenv("FW_TOKEN_FILE"); override != "" {
+	return server.URL
+}
+
+// sameServer reports whether two normalized URLs name one server.
+func sameServer(a, b string) bool {
+	scheme := func(u string) string { return strings.ToLower(u[:strings.Index(u, "://")]) }
+	return scheme(a) == scheme(b) && Host(a) == Host(b)
+}
+
+// Lookup returns the token for url, or ok=false when there is none. A url
+// that is not a valid server URL, such as plain http to a remote host, gets
+// no token.
+func (t Tokens) Lookup(raw string) (Found, bool) {
+	url, err := Normalize(raw)
+	if err != nil {
+		return Found{}, false
+	}
+	envToken := strings.TrimSpace(t.Getenv("FW_CLOUD_TOKEN"))
+	override := t.Getenv("FW_TOKEN_FILE")
+	if envToken != "" || override != "" {
+		if env := t.envServer(); env == "" || !sameServer(env, url) {
+			if override != "" {
+				// FW_TOKEN_FILE is authoritative: no keyring fallback
+				return Found{}, false
+			}
+			envToken = ""
+		}
+	}
+	if envToken != "" {
+		return Found{envToken, "the FW_CLOUD_TOKEN environment variable"}, true
+	}
+	if override != "" {
 		path := config.ExpandHome(override, t.Home)
 		if token := readTokenFile(path); token != "" {
 			return Found{token, path + " (FW_TOKEN_FILE)"}, true

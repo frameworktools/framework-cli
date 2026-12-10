@@ -48,7 +48,7 @@ Plain `http://` URLs are permitted only for `localhost` and loopback addresses.
 | `FW_PYTHON` | Path to a Python executable, used instead of `uv` when set |
 | `FW_PYTHON_PACKAGE` | Package spec or local path passed to `uv` for `framework-py` |
 
-Unlike keyring entries (which are scoped per server host), `FW_CLOUD_TOKEN` and `FW_TOKEN_FILE` supply a single token for whichever server URL is active. Scope those variables to the matching server.
+Keyring entries are scoped per server host. `FW_CLOUD_TOKEN` and `FW_TOKEN_FILE` name no server, so `fw` sends them only to the server your own settings name: `--url`, `FW_CLOUD_URL` in the environment, or your last login. A server named only by a project's files, such as its `.env` or skills lock, never gets them. Set `FW_CLOUD_URL` with `FW_CLOUD_TOKEN`.
 
 Project `.env` files store `FW_PROJECT_TOKEN` and `FW_CLOUD_URL`, written by `fw new`, `fw adopt --cloud`, or `fw project link`. `FW_CLOUD_URL` is always the server that issued the token; a different value is replaced. Other lines are kept. `fw` refuses to write a token into a `.env` file tracked by Git.
 

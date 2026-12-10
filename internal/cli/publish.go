@@ -83,11 +83,16 @@ func (a *app) askYes(cmd *cobra.Command, question string) (bool, error) {
 // letter case. Such folders usually hold restricted data, so fw warns before
 // uploading from them. A leading /private/ is ignored: macOS adds it when it
 // resolves /tmp, /var, and /etc. R and Python check the same way.
+//
+// A path through a symbolic link is checked where the link leads too, and
+// listed by that path.
 func privatePaths(paths ...string) []string {
 	var found []string
 	for _, p := range paths {
 		if isPrivatePath(p) {
 			found = append(found, p)
+		} else if target, err := filepath.EvalSymlinks(p); err == nil && isPrivatePath(target) {
+			found = append(found, target)
 		}
 	}
 	return found
@@ -139,13 +144,40 @@ func (a *app) checkPrivate(cmd *cobra.Command, root string, paths []string, incl
 	return true, a.ask(cmd, "Upload them anyway?")
 }
 
+// unpublished reports whether a file or folder name is one publishing
+// leaves out: secrets, keys, and repository and Framework metadata.
+func unpublished(name string) bool {
+	n := strings.ToLower(name)
+	switch n {
+	case ".git", ".framework", ".env", ".renviron", ".rhistory", ".netrc", ".npmrc", ".pypirc",
+		".ssh", ".aws", ".gnupg", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".ds_store":
+		return true
+	}
+	if strings.HasPrefix(n, ".env.") {
+		return true
+	}
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx"} {
+		if strings.HasSuffix(n, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 // bundleFiles lists the regular files under dir, relative to it, in order.
 // Symbolic links are refused so a bundle cannot pull in files from elsewhere.
+// Secrets and metadata (see unpublished) are left out.
 func bundleFiles(dir string) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if path != dir && unpublished(d.Name()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("refusing to publish %s: it is a symbolic link", path)
@@ -527,14 +559,6 @@ func (a *app) publishPath(cmd *cobra.Command, path string, f publishFlags) error
 		return usageError("--slug must use lowercase letters, digits, and single hyphens")
 	}
 
-	// Every destination builds the same offline bundle. Cloud keeps its
-	// existing multipart wire format for older-server compatibility.
-	opts.slug = upload.Slug
-	commonBundle, buildErr := buildStatic(opts)
-	if buildErr != nil {
-		return buildErr
-	}
-	defer os.RemoveAll(commonBundle.Dir)
 	upload.PasswordSet, upload.DescriptionSet = cmd.Flags().Changed("password"), cmd.Flags().Changed("description")
 	upload.Description, upload.Kind = description, kind
 	upload.Password, upload.Visibility = password, visibility

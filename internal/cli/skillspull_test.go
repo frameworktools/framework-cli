@@ -192,6 +192,7 @@ func readFile(t *testing.T, path string) string {
 func TestSkillsPullStata(t *testing.T) {
 	c := newSkillsCloud(t)
 	h := newHarness(t, map[string]string{"FW_CLOUD_TOKEN": "user-tok"})
+	h.setEnv("FW_CLOUD_URL", c.server.URL)
 	dir := stataSkillsProject(t, h.app.home, c.server.URL, true)
 	h.app.cwd = dir
 	analysis := filepath.Join(dir, ".claude", "skills", "analysis", "SKILL.md")
@@ -313,6 +314,7 @@ func TestSkillsPullRunsLanguagePackage(t *testing.T) {
 func TestSkillsPush(t *testing.T) {
 	c := newSkillsCloud(t)
 	h := newHarness(t, map[string]string{"FW_CLOUD_TOKEN": "user-tok"})
+	h.setEnv("FW_CLOUD_URL", c.server.URL)
 	dir := stataSkillsProject(t, h.app.home, c.server.URL, true)
 	h.app.cwd = dir
 	if _, _, err := h.run(t, "", "skills", "pull"); err != nil {
@@ -399,6 +401,7 @@ func mustDecode(t *testing.T, s string) []byte {
 func TestSkillsPushRefusesAnotherServersSkill(t *testing.T) {
 	c := newSkillsCloud(t)
 	h := newHarness(t, map[string]string{"FW_CLOUD_TOKEN": "user-tok"})
+	h.setEnv("FW_CLOUD_URL", c.server.URL)
 	dir := stataSkillsProject(t, h.app.home, c.server.URL, true)
 	h.app.cwd = dir
 	writeTestFile(t, filepath.Join(dir, ".claude", "skills", "analysis", "SKILL.md"), skillText("analysis", "Edited"))

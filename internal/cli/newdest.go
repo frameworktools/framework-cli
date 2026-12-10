@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -389,6 +390,9 @@ func (a *app) newOnCloud(cmd *cobra.Command, o newOptions, name, dest string) er
 	if err != nil {
 		return err
 	}
+	if !githubRepoURL.MatchString(detail.GitHub.URL) || strings.HasSuffix(detail.GitHub.URL, "/.") || strings.HasSuffix(detail.GitHub.URL, "/..") {
+		return fmt.Errorf("the server gave %q as the repository, which is not a GitHub repository URL. Nothing was cloned", detail.GitHub.URL)
+	}
 	cloneURL := detail.GitHub.URL + ".git"
 	fmt.Fprintf(out, "%s is ready on GitHub: %s\n", created.Name, detail.GitHub.URL)
 
@@ -406,7 +410,7 @@ func (a *app) newOnCloud(cmd *cobra.Command, o newOptions, name, dest string) er
 		return nil
 	}
 	fmt.Fprintf(errOut, "Creating the project at %s\n", dir)
-	code, err := a.run(engine.Command{Program: git, Args: []string{"clone", cloneURL, dir}, Dir: a.cwd})
+	code, err := a.run(engine.Command{Program: git, Args: []string{"clone", "--", cloneURL, dir}, Dir: a.cwd})
 	if err != nil {
 		return err
 	}
@@ -420,6 +424,10 @@ func (a *app) newOnCloud(cmd *cobra.Command, o newOptions, name, dest string) er
 	printOpenHint(out, created.Language, dir)
 	return nil
 }
+
+// githubRepoURL is a repository's address on GitHub, the only place fw
+// clones a new project from.
+var githubRepoURL = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 
 // waitForScaffold polls the project until GitHub finishes scaffolding it.
 func (a *app) waitForScaffold(cmd *cobra.Command, client *cloud.Client, slug string) (cloud.ProjectDetail, error) {

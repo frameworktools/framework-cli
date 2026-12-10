@@ -554,3 +554,48 @@ func TestSetupSkillsVerifyTheBundleHash(t *testing.T) {
 		t.Errorf("match: %+v %v", src, err)
 	}
 }
+
+// A layer's files never write into .git: git would run .git/config's
+// core.fsmonitor or a hook at the first commit
+func TestFilesRefuseGitPaths(t *testing.T) {
+	// The layers schema is the R repository's, so write checks the paths
+	r, err := Resolve(envelope(t, `{"spec_version":1,"name":"G","layers":[{"kind":"project","layer":{"language":"stata"}}]}`), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.View.Files = map[string]struct {
+		Content  string `json:"content"`
+		Template bool   `json:"template"`
+	}{".Git/config": {Content: "[core]\n\tfsmonitor = touch pwned\n"}}
+	dir := filepath.Join(t.TempDir(), "proj")
+	if _, err := Scaffold(r, Options{Dir: dir, Headless: true}); err == nil || !strings.Contains(err.Error(), ".Git/config") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".Git", "config")); err == nil {
+		t.Error("wrote .Git/config")
+	}
+}
+
+// The first commit runs no fsmonitor command and no hook
+func TestScaffoldGitRunsNoHooks(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	tmp := t.TempDir()
+	marker := filepath.Join(tmp, "ran")
+	hooks := filepath.Join(tmp, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\ntouch '"+marker+"-hook'\n"), 0o755) // #nosec G306 -- a test hook
+	cfg := filepath.Join(tmp, "gitconfig")
+	_ = os.WriteFile(cfg, []byte("[user]\n\tname = Test\n\temail = test@example.edu\n[core]\n\tfsmonitor = touch '"+marker+"-fsmonitor'\n\thooksPath = "+hooks+"\n"), 0o644)
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	scaffold(t, `{"spec_version":1,"name":"G","layers":[{"kind":"project","layer":{"language":"stata"}}]}`, false)
+	for _, m := range []string{marker + "-hook", marker + "-fsmonitor"} {
+		if _, err := os.Stat(m); err == nil {
+			t.Errorf("git ran %s", filepath.Base(m))
+		}
+	}
+}

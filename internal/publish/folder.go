@@ -83,6 +83,13 @@ func Folder(b *Bundle, root, url string) (Receipt, error) {
 	}
 	dest := filepath.Join(abs, b.Manifest.Slug)
 	versions := filepath.Join(dest, "v")
+	// A republish clears the folder's latest copy, so the folder must be
+	// empty or hold an earlier artifact
+	if ok, err := clearable(dest); err != nil {
+		return Receipt{}, err
+	} else if !ok {
+		return Receipt{}, fmt.Errorf("%s is not an earlier artifact, and publishing there would replace its files. Choose another --slug or destination", dest)
+	}
 	if err = os.MkdirAll(versions, 0750); err != nil {
 		return Receipt{}, err
 	}
@@ -145,6 +152,91 @@ func Folder(b *Bundle, root, url string) (Receipt, error) {
 	}
 	return res, nil
 }
+
+// isArtifact reports whether dir holds a framework.bundle/v1 artifact.json.
+func isArtifact(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "artifact.json"))
+	if err != nil {
+		return false
+	}
+	var m Manifest
+	return json.Unmarshal(data, &m) == nil && m.Schema == "framework.bundle/v1"
+}
+
+// clearable reports whether dest is missing, empty (but for .DS_Store and
+// the like), or an earlier artifact:
+// one with artifact.json, or only the v/N archives a publish stopped
+// partway left.
+func clearable(dest string) (bool, error) {
+	rows, err := os.ReadDir(dest)
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if isArtifact(dest) {
+		return true, nil
+	}
+	// Files the system's file browser leaves don't count
+	kept := rows[:0]
+	for _, r := range rows {
+		if n := r.Name(); n != ".DS_Store" && n != "Thumbs.db" && n != "desktop.ini" {
+			kept = append(kept, r)
+		}
+	}
+	rows = kept
+	if len(rows) == 0 {
+		return true, nil
+	}
+	if len(rows) != 1 || rows[0].Name() != "v" || !rows[0].IsDir() {
+		return false, nil
+	}
+	versions, err := os.ReadDir(filepath.Join(dest, "v"))
+	if err != nil {
+		return false, err
+	}
+	for _, v := range versions {
+		if _, e := strconv.Atoi(v.Name()); e != nil || !v.IsDir() || !isArtifact(filepath.Join(dest, "v", v.Name())) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// indexMarker marks the site index fw writes.
+const indexMarker = `<meta name="generator" content="framework-cli">`
+
+// legacyIndex is how the index from earlier fw releases starts.
+const legacyIndex = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Artifacts</title><main><h1>Artifacts</h1><ul>`
+
+// ownIndex reports whether fw may write root's index file name: it is
+// missing, or fw wrote it.
+func ownIndex(root, name string) bool {
+	data, err := os.ReadFile(filepath.Join(root, name))
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	if name == "index.html" {
+		return strings.Contains(string(data), indexMarker) || strings.HasPrefix(string(data), legacyIndex)
+	}
+	var rows []Manifest
+	if json.Unmarshal(data, &rows) != nil {
+		return false
+	}
+	for _, m := range rows {
+		if m.Schema != "framework.bundle/v1" {
+			return false
+		}
+	}
+	return true
+}
+
+// Index writes root's index.html and index.json, listing its artifacts. A
+// file of that name fw didn't write is left alone.
 func Index(root string) error {
 	for _, name := range []string{"index.html", "index.json"} {
 		if st, e := os.Lstat(filepath.Join(root, name)); e == nil && st.Mode()&os.ModeSymlink != 0 {
@@ -157,7 +249,7 @@ func Index(root string) error {
 		return err
 	}
 	var manifests []Manifest
-	page := "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Artifacts</title><main><h1>Artifacts</h1><ul>"
+	page := "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">" + indexMarker + "<title>Artifacts</title><main><h1>Artifacts</h1><ul>"
 	for _, r := range rows {
 		if !r.IsDir() {
 			continue
@@ -174,8 +266,13 @@ func Index(root string) error {
 		page += "<li><a href=\"" + html.EscapeString(m.Slug) + "/\">" + html.EscapeString(m.Title) + "</a></li>"
 	}
 	data, _ := json.MarshalIndent(manifests, "", "  ")
-	if err = os.WriteFile(filepath.Join(root, "index.json"), data, 0644); err != nil { // #nosec G306 -- published web files
-		return err
+	if ownIndex(root, "index.json") {
+		if err = os.WriteFile(filepath.Join(root, "index.json"), data, 0644); err != nil { // #nosec G306 -- published web files
+			return err
+		}
 	}
-	return os.WriteFile(filepath.Join(root, "index.html"), []byte(page+"</ul></main></html>"), 0644) // #nosec G306 -- published web files
+	if ownIndex(root, "index.html") {
+		return os.WriteFile(filepath.Join(root, "index.html"), []byte(page+"</ul></main></html>"), 0644) // #nosec G306 -- published web files
+	}
+	return nil
 }

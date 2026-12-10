@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -186,5 +187,26 @@ func TestIgnoreEnv(t *testing.T) {
 	}
 	if !GitignoresEnv(repo) {
 		t.Error("git should now ignore .env")
+	}
+}
+
+// A token written into an existing, world-readable .env leaves it 0600
+func TestLinkCloudTightensMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix modes")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".env")
+	if err := os.WriteFile(path, []byte("OTHER=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil { // #nosec G302 -- the mode under test
+		t.Fatal(err)
+	}
+	if _, err := LinkCloud(dir, "fw_tok", "https://cloud.example.edu"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, %v", info.Mode().Perm(), err)
 	}
 }

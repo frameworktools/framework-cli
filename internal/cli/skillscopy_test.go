@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -346,6 +348,7 @@ func TestSkillsPullStopsOnAnUnreadableAssistantFolder(t *testing.T) {
 func TestSkillsPushDivergedAndUnreadableCopies(t *testing.T) {
 	c := newSkillsCloud(t)
 	h := newHarness(t, map[string]string{"FW_CLOUD_TOKEN": "user-tok"})
+	h.setEnv("FW_CLOUD_URL", c.server.URL)
 	dir := stataSkillsProject(t, h.app.home, c.server.URL, true)
 	h.app.cwd = dir
 	skills := filepath.Join(dir, ".claude", "skills")
@@ -417,6 +420,7 @@ func trackTwoCopies(t *testing.T, dir string) {
 func TestSkillsPushAllCopiesGone(t *testing.T) {
 	c := newSkillsCloud(t)
 	h := newHarness(t, map[string]string{"FW_CLOUD_TOKEN": "user-tok"})
+	h.setEnv("FW_CLOUD_URL", c.server.URL)
 	dir := stataSkillsProject(t, h.app.home, c.server.URL, true)
 	h.app.cwd = dir
 	trackTwoCopies(t, dir)
@@ -852,5 +856,31 @@ func TestRetargetHintThenPull(t *testing.T) {
 	if out, _, err = h.run(t, "", "skills", "pull"); err != nil || !strings.Contains(out, "1 updated") ||
 		readFile(t, filepath.Join(dir, ".claude", "skills", "analysis", "SKILL.md")) != skillText("analysis", "First") {
 		t.Fatalf("pull: %v\n%s", err, out)
+	}
+}
+
+// A server the project's lock names gets no FW_CLOUD_TOKEN: that token
+// belongs to the user's own server
+func TestRestoreSendsNoEnvTokenToTheLocksServer(t *testing.T) {
+	c := newSkillsCloud(t)
+	var sent []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = append(sent, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(other.Close)
+	h := newHarness(t, map[string]string{"FW_CLOUD_TOKEN": "user-tok", "FW_CLOUD_URL": c.server.URL})
+	dir := stataSkillsProject(t, h.app.home, c.server.URL, true)
+	h.app.cwd = dir
+	writeTestFile(t, filepath.Join(dir, ".framework", "skills.lock.json"), `{"schema":1,"skills":{"package:framework-stata":{"paths":[".claude/skills/framework-stata"],`+
+		`"variant":"stata","server":"`+other.URL+`","skill_id":"own-1","version":1,"hash":"x","origin":{"skill_id":"framework:framework-stata","hash":"x"}}}}`+"\n")
+	if err := os.MkdirAll(filepath.Join(dir, ".claude", "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = h.run(t, "", "skills", "pull", "--dry-run")
+	for _, auth := range sent {
+		if strings.Contains(auth, "user-tok") {
+			t.Fatalf("sent the user token to the lock's server: %v", sent)
+		}
 	}
 }

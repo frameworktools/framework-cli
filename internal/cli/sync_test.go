@@ -20,6 +20,10 @@ func stataSyncProject(t *testing.T, env map[string]string) (*harness, *skillsClo
 	d.revision = "data-1"
 	c.data = d.handler
 	h := newHarness(t, env)
+	// A user token in the environment belongs to the user's server
+	if env["FW_CLOUD_TOKEN"] != "" && env["FW_CLOUD_URL"] == "" {
+		h.setEnv("FW_CLOUD_URL", c.server.URL)
+	}
 	dir := stataDataProject(t, h.app.home, c.server.URL)
 	h.app.cwd = dir
 	return h, c, d, dir

@@ -710,7 +710,7 @@ func (a *app) planSkillsPart(ctx context.Context, root, server string, force boo
 			part.err = err
 			return part
 		}
-		found, ok := a.tokens().Lookup(srv.URL)
+		found, ok := a.tokensFor(server).Lookup(srv.URL)
 		if !ok {
 			part.err = fmt.Errorf("not signed in, so edited skills (%s) can't be pushed. Run: %s", strings.Join(names, ", "), loginCommand(srv.URL))
 			return part

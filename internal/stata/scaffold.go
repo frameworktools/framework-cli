@@ -141,6 +141,13 @@ func (s *scaffolder) write(rel, content string, mode os.FileMode) error {
 	if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("refusing to write outside the project: %s", rel)
 	}
+	// git runs .git/config's core.fsmonitor and .git/hooks at the first
+	// commit, and case-insensitive volumes read .GIT as .git
+	for _, part := range strings.Split(clean, "/") {
+		if strings.EqualFold(part, ".git") {
+			return fmt.Errorf("refusing to write inside .git: %s", rel)
+		}
+	}
 	target := filepath.Join(s.o.Dir, filepath.FromSlash(clean))
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
@@ -658,6 +665,9 @@ func (s *scaffolder) git() error {
 		return nil
 	}
 	run := func(args ...string) (string, error) {
+		// No fsmonitor command and no hooks: the folder's files came from
+		// the layers
+		args = append([]string{"-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"}, args...)
 		cmd := exec.Command("git", args...) // #nosec G204 -- fixed git subcommands
 		cmd.Dir = s.o.Dir
 		out, err := cmd.CombinedOutput()

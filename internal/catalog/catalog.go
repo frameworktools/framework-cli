@@ -437,8 +437,10 @@ func find(m *yaml.Node, parts []string) []string {
 }
 
 // Set writes a row into the catalog where its entry already is, else nested
-// by name. Fields that don't travel are kept.
-func (f *File) Set(r Row) {
+// by name. Fields that don't travel are kept. A new row named as a group of
+// other entries, or inside an entry, is refused: writing it would replace
+// them.
+func (f *File) Set(r Row) error {
 	parts := strings.Split(r.Name, ".")
 	keys := find(f.data, parts)
 	var before *yaml.Node
@@ -449,9 +451,44 @@ func (f *File) Set(r Row) {
 		}
 		before = node
 	} else {
+		for name := range f.Rows() {
+			if strings.HasPrefix(name, r.Name+".") {
+				return fmt.Errorf("data: '%s' is a group holding '%s', so it can't be an entry", r.Name, name)
+			}
+			if strings.HasPrefix(r.Name, name+".") {
+				return fmt.Errorf("data: '%s' is an entry, so '%s' can't be inside it", name, r.Name)
+			}
+		}
+		// Whatever the nested keys lead to must be a group, or nothing
+		node := f.data
+		for i, k := range parts {
+			child := get(node, k)
+			if child == nil || child.Tag == "!!null" {
+				break
+			}
+			last := i == len(parts)-1
+			if child.Kind != yaml.MappingNode || (last && len(child.Content) > 0) {
+				return fmt.Errorf("data: '%s' holds something other than an entry, so fw didn't replace it", strings.Join(parts[:i+1], "."))
+			}
+			node = child
+		}
 		keys = parts
 	}
 	setEntry(f.data, keys, entryNode(before, r))
+	return nil
+}
+
+// RowProblems lists what is wrong with a registry row, as Problems checks
+// a spec's data section.
+func RowProblems(r Row) []string {
+	entry := map[string]any{"path": r.Path}
+	if r.Type != nil {
+		entry["type"] = *r.Type
+	}
+	if r.Delimiter != nil {
+		entry["delimiter"] = *r.Delimiter
+	}
+	return Problems(map[string]any{r.Name: entry})
 }
 
 func setEntry(m *yaml.Node, keys []string, entry *yaml.Node) {

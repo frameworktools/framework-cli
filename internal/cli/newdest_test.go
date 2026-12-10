@@ -25,6 +25,7 @@ type destCloud struct {
 	created  []map[string]any
 	polls    int
 	statuses []string // scaffold statuses the project reports, in turn
+	ghURL    string   // the repository URL the project reports, when not GitHub's
 }
 
 func newDestCloud(t *testing.T, destinations string) *destCloud {
@@ -72,8 +73,12 @@ func newDestCloud(t *testing.T, destinations string) *destCloud {
 	mux.HandleFunc("GET /api/v1/projects/survey", func(w http.ResponseWriter, _ *http.Request) {
 		status := c.statuses[min(c.polls, len(c.statuses)-1)]
 		c.polls++
+		ghURL := "https://github.com/ada/survey"
+		if c.ghURL != "" {
+			ghURL = c.ghURL
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"slug": "survey", "name": "Survey", "github": map[string]any{
-			"repository": "ada/survey", "url": "https://github.com/ada/survey", "private": true,
+			"repository": "ada/survey", "url": ghURL, "private": true,
 			"scaffold_status": status, "scaffold_error": "the workflow failed",
 		}})
 	})
@@ -184,7 +189,7 @@ func TestNewGitHubWaitsAndClones(t *testing.T) {
 		t.Errorf("polled %d times\n%s", srv.polls, errOut)
 	}
 	dir := filepath.Join(h.app.home, "survey")
-	if len(*ran) != 1 || strings.Join((*ran)[0].Args, " ") != "clone https://github.com/ada/survey.git "+dir {
+	if len(*ran) != 1 || strings.Join((*ran)[0].Args, " ") != "clone -- https://github.com/ada/survey.git "+dir {
 		t.Errorf("git: %v", *ran)
 	}
 	if project.EnvValue(dir, "FW_PROJECT_TOKEN") != "created-tok" || project.EnvValue(dir, "FW_CLOUD_URL") != srv.URL {
@@ -332,6 +337,24 @@ func TestNewZipChecksDownloadsFirst(t *testing.T) {
 		_, _, err := h.run(t, "", "new", "--dir", "survey", "Survey", "--zip")
 		if err == nil || !strings.Contains(err.Error(), "fw created nothing") || len(srv.created) != 0 {
 			t.Errorf("%s: %v; created %d", name, err, len(srv.created))
+		}
+	}
+}
+
+// fw clones only a GitHub repository: a server's URL is never an option or
+// another host
+func TestNewGitHubClonesOnlyGitHub(t *testing.T) {
+	for _, bad := range []string{"--upload-pack=touch /tmp/fw-pwned", "ext::sh -c touch% /tmp/fw-pwned", "https://evil.example/ada/survey", "http://github.com/ada/survey", "https://github.com.evil.example/ada/survey", "https://github.com/ada/survey/../../x"} {
+		srv := newDestCloud(t, allDestinations)
+		srv.ghURL = bad
+		h := newHarness(t, map[string]string{"FW_CLOUD_TOKEN": "user-tok", "FW_CLOUD_URL": srv.URL})
+		ran := gitClone(h)
+		out, _, err := h.run(t, "", "new", "--dir", "survey", "Survey", "--github", "ada")
+		if err == nil || len(*ran) != 0 {
+			t.Errorf("%s: cloned %v, %v", bad, *ran, err)
+		}
+		if strings.Contains(out, "git clone "+bad) {
+			t.Errorf("%s: printed as a clone command", bad)
 		}
 	}
 }

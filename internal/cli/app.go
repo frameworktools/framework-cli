@@ -82,7 +82,13 @@ func newApp() (*app, error) {
 }
 
 func (a *app) tokens() cloud.Tokens {
-	return cloud.Tokens{Getenv: a.getenv, Dirs: a.dirs, Keyring: a.keyring, Home: a.home}
+	return a.tokensFor("")
+}
+
+// tokensFor is tokens for a command with a --url flag: FW_CLOUD_TOKEN and
+// FW_TOKEN_FILE go only to the server the user scope names.
+func (a *app) tokensFor(flag string) cloud.Tokens {
+	return cloud.Tokens{Getenv: a.getenv, Dirs: a.dirs, Keyring: a.keyring, Home: a.home, Flag: flag}
 }
 
 func (a *app) projectRoot() string {
@@ -106,7 +112,7 @@ func (a *app) userClient(flag string) (*cloud.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	found, ok := a.tokens().Lookup(server.URL)
+	found, ok := a.tokensFor(flag).Lookup(server.URL)
 	if !ok {
 		return nil, &errNotLoggedIn{fmt.Sprintf("not logged in to %s. Run: %s", cloud.Host(server.URL), loginCommand(server.URL))}
 	}

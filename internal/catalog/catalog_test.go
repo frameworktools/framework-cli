@@ -74,8 +74,12 @@ default:
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Set(Row{Name: "inputs.raw.survey", Path: "inputs/raw/survey.csv", Type: ptr("csv"), Locked: true})
-	f.Set(Row{Name: "inputs.final.analysis", Path: "inputs/final/a.dta", Description: ptr("Analysis")})
+	if err := f.Set(Row{Name: "inputs.raw.survey", Path: "inputs/raw/survey.csv", Type: ptr("csv"), Locked: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Set(Row{Name: "inputs.final.analysis", Path: "inputs/final/a.dta", Description: ptr("Analysis")}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +105,9 @@ func TestSplitFileAndEmptyCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Set(Row{Name: "a.b", Path: "a/b.csv"})
+	if err := f.Set(Row{Name: "a.b", Path: "a/b.csv"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -144,5 +150,51 @@ func TestDiffNamesTheFieldsThatChanged(t *testing.T) {
 	typ := "csv"
 	if got := Diff(from, Row{Name: "survey", Path: "b.csv", Type: &typ, Description: &desc}); got != "path a.csv -> b.csv, type none -> csv, locked true -> false, description changed" {
 		t.Errorf("several: %q", got)
+	}
+}
+
+// A row named as a group, or inside an entry, is refused: writing it would
+// replace the group's entries or nest inside the entry
+func TestSetRefusesConflictingNames(t *testing.T) {
+	dir := t.TempDir()
+	body := "data:\n  inputs:\n    raw:\n      survey:\n        path: inputs/raw/survey.csv\n      visits: inputs/raw/visits.csv\n"
+	write(t, filepath.Join(dir, "settings.yml"), body)
+	f, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"inputs.raw", "inputs", "inputs.raw.survey.extra", "inputs.raw.visits.x"} {
+		if err := f.Set(Row{Name: name, Path: "x.csv"}); err == nil {
+			t.Errorf("%s: set", name)
+		}
+	}
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "settings.yml")); string(data) != body {
+		t.Errorf("changed:\n%s", data)
+	}
+	if err := f.Set(Row{Name: "inputs.raw.new", Path: "new.csv"}); err != nil {
+		t.Error(err)
+	}
+	if err := f.Set(Row{Name: "inputs.raw.survey", Path: "v2.csv"}); err != nil {
+		t.Error(err)
+	}
+	if rows := f.Rows(); len(rows) != 3 || rows["inputs.raw.survey"].Path != "v2.csv" {
+		t.Errorf("rows: %+v", rows)
+	}
+}
+
+// RowProblems checks a registry row as the spec's data section would be
+func TestRowProblems(t *testing.T) {
+	csv := "csv"
+	bad := "pickle"
+	for _, r := range []Row{{Name: "a..b", Path: "x"}, {Name: "a", Path: "../x"}, {Name: "a", Path: "/etc/passwd"}, {Name: "a"}, {Name: "a", Path: "x", Type: &bad}} {
+		if len(RowProblems(r)) == 0 {
+			t.Errorf("%+v: no problem", r)
+		}
+	}
+	if p := RowProblems(Row{Name: "inputs.raw", Path: "inputs/raw.csv", Type: &csv}); len(p) != 0 {
+		t.Error(p)
 	}
 }

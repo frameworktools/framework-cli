@@ -251,8 +251,13 @@ func (a *app) restoreMissing(ctx context.Context, root string) (map[string]skill
 	}
 	restore := map[string]skillsync.Source{}
 	for _, m := range missing {
-		server := strings.TrimRight(m.Server, "/")
-		if server == "" {
+		if strings.TrimSpace(m.Server) == "" {
+			continue
+		}
+		// The lock is the project's file: a server it names gets your
+		// token only when it is a valid server URL
+		server, err := cloud.Normalize(m.Server)
+		if err != nil {
 			continue
 		}
 		found, ok := a.tokens().Lookup(server)
@@ -355,13 +360,18 @@ func (a *app) latestSkill(ctx context.Context, s *skillsync.Source, notes *[]str
 	if s.Channel != skillsync.ChannelCloud || s.Identity.SkillID == "" {
 		return
 	}
-	found, ok := a.tokens().Lookup(s.Server)
+	server, err := cloud.Normalize(s.Server)
+	if err != nil {
+		*notes = append(*notes, fmt.Sprintf("Not checking %s for a newer version: %v.", s.Name, err))
+		return
+	}
+	found, ok := a.tokens().Lookup(server)
 	if !ok {
 		return
 	}
 	var snap skillsync.Snapshot
 	route := "/api/v1/skills/sync/" + url.PathEscape(s.Identity.SkillID) + "?variant=" + url.QueryEscape(s.Identity.Variant)
-	if err := cloud.NewClient(s.Server, found.Token).Do(ctx, "GET", route, nil, &snap); err != nil {
+	if err := cloud.NewClient(server, found.Token).Do(ctx, "GET", route, nil, &snap); err != nil {
 		*notes = append(*notes, fmt.Sprintf("Could not check %s for a newer version (%v); using the version in the project's setup.", s.Name, err))
 		return
 	}
@@ -495,7 +505,7 @@ func (a *app) skillsClient(server string) (*cloud.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	found, ok := a.tokens().Lookup(srv.URL)
+	found, ok := a.tokensFor(server).Lookup(srv.URL)
 	if !ok {
 		return nil, &errNotLoggedIn{fmt.Sprintf("pushing skills needs your login: not logged in to %s. Run: %s", cloud.Host(srv.URL), loginCommand(srv.URL))}
 	}

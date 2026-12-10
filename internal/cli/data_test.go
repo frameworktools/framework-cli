@@ -233,3 +233,29 @@ func TestDataRunsLanguagePackage(t *testing.T) {
 		t.Fatalf("Python push: %v %v", err, f.ran)
 	}
 }
+
+// Registry rows that fail the catalog's checks, or would replace a local
+// group or nest inside an entry, are refused with a warning
+func TestDataPullRefusesBadRows(t *testing.T) {
+	c := newDataCloud(t)
+	h := newHarness(t, nil)
+	dir := stataDataProject(t, h.app.home, c.url)
+	h.app.cwd = dir
+	c.entries = []catalog.Row{
+		{Name: "inputs.raw", Path: "inputs/raw.csv"},
+		{Name: "inputs.raw.survey.x", Path: "inputs/x.csv"},
+		{Name: "inputs.evil", Path: "../../etc/passwd"},
+		{Name: "inputs.final.analysis", Path: "inputs/final/analysis.dta"},
+	}
+	out, _, err := h.run(t, "", "data", "pull", "--yes", "--overwrite")
+	text := readFile(t, filepath.Join(dir, "settings.yml"))
+	if err != nil || !strings.Contains(text, "path: inputs/raw/survey.csv") || !strings.Contains(text, "path: inputs/final/analysis.dta") ||
+		strings.Contains(text, "etc/passwd") || strings.Contains(text, "inputs/raw.csv") || strings.Contains(text, "inputs/x.csv") {
+		t.Fatalf("%v\n%s\n%s", err, out, text)
+	}
+	for _, name := range []string{"inputs.raw ", "inputs.raw.survey.x ", "inputs.evil "} {
+		if !strings.Contains(out, "Refused: "+name) {
+			t.Errorf("no warning for %s:\n%s", name, out)
+		}
+	}
+}

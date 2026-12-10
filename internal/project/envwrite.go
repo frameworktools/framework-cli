@@ -53,6 +53,10 @@ func LinkCloud(projectDir, token, url string) ([]string, error) {
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		return nil, err
 	}
+	// WriteFile keeps an existing file's mode, and .env now holds a token
+	if err := os.Chmod(path, 0o600); err != nil {
+		return nil, err
+	}
 	return added, nil
 }
 

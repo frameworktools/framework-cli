@@ -221,6 +221,8 @@ type dataPullJSON struct {
 		Changed    []string `json:"changed"`
 		DifferKept []string `json:"differ_kept"`
 		KeptLocal  []string `json:"kept_local"`
+		// Refused lists registry rows fw didn't write, as the warnings say
+		Refused []string `json:"refused,omitempty"`
 	} `json:"entries"`
 	Applied bool   `json:"applied"`
 	DryRun  bool   `json:"dry_run"`
@@ -256,7 +258,11 @@ func planDataPull(ctx context.Context, client *cloud.Client, root string, overwr
 	out := dataPullJSON{Revision: registry.Revision, DryRun: dryRun}
 	out.Entries.Added, out.Entries.Changed, out.Entries.DifferKept, out.Entries.KeptLocal = []string{}, []string{}, []string{}, []string{}
 	var differ []string
+	refused := refusedRows(registry.Entries, local)
 	for _, r := range registry.Entries {
+		if _, bad := refused[r.Name]; bad {
+			continue
+		}
 		cloudRows[r.Name] = r
 		if l, ok := local[r.Name]; !ok {
 			added = append(added, r)
@@ -266,7 +272,7 @@ func planDataPull(ctx context.Context, client *cloud.Client, root string, overwr
 		}
 	}
 	for name := range local {
-		if _, ok := cloudRows[name]; !ok {
+		if _, ok := cloudRows[name]; !ok && refused[name] == "" {
 			out.Entries.KeptLocal = append(out.Entries.KeptLocal, name)
 		}
 	}
@@ -281,6 +287,10 @@ func planDataPull(ctx context.Context, client *cloud.Client, root string, overwr
 	if len(added) > 0 {
 		p.lines = append(p.lines, "  Entries to add: "+rowNames(added))
 	}
+	for _, name := range sortedKeys(refused) {
+		p.lines = append(p.lines, "  Refused: "+name+" — "+refused[name])
+	}
+	out.Entries.Refused = sortedKeys(refused)
 	if len(differ) > 0 {
 		details := make([]string, len(differ))
 		for i, n := range differ {
@@ -302,16 +312,58 @@ func planDataPull(ctx context.Context, client *cloud.Client, root string, overwr
 		}
 	}
 	p.changes = len(p.rows) > 0
-	p.quiet = len(added) == 0 && len(differ) == 0
+	p.quiet = len(added) == 0 && len(differ) == 0 && len(refused) == 0
 	p.out = out
 	return p, nil
+}
+
+// refusedRows are the registry rows a pull won't write, with why: rows
+// that fail the catalog's checks, and rows named as a group of other
+// entries or inside an entry, here or on Cloud.
+func refusedRows(rows []catalog.Row, local map[string]catalog.Row) map[string]string {
+	refused := map[string]string{}
+	names := map[string]bool{}
+	for name := range local {
+		names[name] = true
+	}
+	for _, r := range rows {
+		names[r.Name] = true
+	}
+	for _, r := range rows {
+		if problems := catalog.RowProblems(r); len(problems) > 0 {
+			refused[r.Name] = strings.Join(problems, "; ")
+			continue
+		}
+		for other := range names {
+			if strings.HasPrefix(other, r.Name+".") {
+				refused[r.Name] = fmt.Sprintf("'%s' is inside it, so it can't be an entry", other)
+				break
+			}
+			if strings.HasPrefix(r.Name, other+".") {
+				refused[r.Name] = fmt.Sprintf("'%s' is an entry, so it can't be inside it", other)
+				break
+			}
+		}
+	}
+	return refused
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // applyDataPull writes a plan's entries and records the revision pulled.
 func applyDataPull(w io.Writer, client *cloud.Client, root string, p *dataPullPlan) error {
 	if p.changes {
 		for _, r := range p.rows {
-			p.file.Set(r)
+			if err := p.file.Set(r); err != nil {
+				return fmt.Errorf("%w; nothing was changed", err)
+			}
 		}
 		if err := p.file.Save(); err != nil {
 			return err

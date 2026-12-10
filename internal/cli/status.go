@@ -45,8 +45,9 @@ func newStatusCmd(a *app) *cobra.Command {
 			"stored token belongs to. Inside a project linked to a different server,\n" +
 			"it shows that server too. Exits with status 3 when not logged in or when\n" +
 			"the server rejects the stored token.\n\n" +
-			"FW_CLOUD_TOKEN and FW_TOKEN_FILE hold one token for every server, so fw\n" +
-			"sends it to whichever server --url names. Keyring logins are per server.",
+			"FW_CLOUD_TOKEN and FW_TOKEN_FILE name no server, so fw sends them only to\n" +
+			"the server --url, FW_CLOUD_URL, or your last login names. Keyring logins\n" +
+			"are per server.",
 		Example: "  fw status\n  fw status --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -62,7 +63,7 @@ func newStatusCmd(a *app) *cobra.Command {
 				}
 			}
 
-			found, ok := a.tokens().Lookup(server.URL)
+			found, ok := a.tokensFor(urlFlag).Lookup(server.URL)
 			var me cloud.Me
 			code := exitOK
 			switch {

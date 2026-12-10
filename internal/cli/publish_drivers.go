@@ -196,6 +196,7 @@ func buildStatic(opts staticPublishOptions) (*pub.Bundle, error) {
 		if filepath.IsAbs(entry) || strings.HasPrefix(filepath.Clean(entry), "..") {
 			return nil, usageError("entrypoint must be inside the folder")
 		}
+		entry = filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry)))
 		found := false
 		for _, r := range rels {
 			if r == "artifact.json" || r == "v" || strings.HasPrefix(filepath.ToSlash(r), "v/") {
@@ -313,15 +314,20 @@ func (a *app) publishStatic(cmd *cobra.Command, d publishDestination, o staticPu
 			return usageError("s3 publishing requires the AWS CLI and configured credentials")
 		}
 	}
+	root, err := a.requireProject()
+	if err != nil {
+		return err
+	}
+	if d.Driver == "folder" {
+		if err := checkOutsideSource(o.path, destinationPath(root, a.home, d.Path)); err != nil {
+			return err
+		}
+	}
 	b, err := buildStatic(o)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(b.Dir)
-	root, err := a.requireProject()
-	if err != nil {
-		return err
-	}
 	where := destinationPath(root, a.home, d.Path)
 	if d.Driver == "s3" {
 		where = "s3://" + d.Bucket + "/" + strings.Trim(d.Prefix, "/")
@@ -363,6 +369,48 @@ func (a *app) publishStatic(cmd *cobra.Command, d publishDestination, o staticPu
 
 // destinationPath resolves a folder destination's path. ~ is the home
 // folder, and a relative path starts at the project root, wherever fw runs.
+// resolvedPath is p with symbolic links resolved, for a path that may not
+// exist yet: its nearest existing folder is resolved.
+func resolvedPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	var rest []string
+	for {
+		if target, err := filepath.EvalSymlinks(abs); err == nil {
+			return filepath.Join(append([]string{target}, rest...)...), nil
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return abs, nil
+		}
+		rest = append([]string{filepath.Base(abs)}, rest...)
+		abs = parent
+	}
+}
+
+// checkOutsideSource refuses a destination folder inside the folder being
+// published: each publish would copy the earlier ones.
+func checkOutsideSource(source, dest string) error {
+	info, err := os.Stat(source)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	src, err := resolvedPath(source)
+	if err != nil {
+		return err
+	}
+	to, err := resolvedPath(dest)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(src, to); err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+		return usageError(fmt.Sprintf("the destination %s is inside %s, the folder being published. Choose a destination outside it", dest, source))
+	}
+	return nil
+}
+
 func destinationPath(root, home, p string) string {
 	if p == "~" {
 		return home
@@ -502,6 +550,12 @@ func deliverS3(cmd *cobra.Command, b *pub.Bundle, d publishDestination, visibili
 		return pub.Receipt{}, err
 	}
 	if err = run("s3", "sync", stage, target, "--only-show-errors"); err != nil {
+		return pub.Receipt{}, err
+	}
+	// The unversioned copy drops files the new version doesn't have. The
+	// v/ archives are left alone
+	latest := filepath.Join(stage, b.Manifest.Slug)
+	if err = run("s3", "sync", latest, target+b.Manifest.Slug+"/", "--only-show-errors", "--delete", "--exclude", "v/*"); err != nil {
 		return pub.Receipt{}, err
 	}
 	r.Driver = "s3"

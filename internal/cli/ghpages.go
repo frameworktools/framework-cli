@@ -253,7 +253,7 @@ func (a *app) cloudPagesURL(ctx context.Context, root, flag string) (pagesURL *s
 		}
 		return u, true
 	}
-	found, loggedIn := a.tokens().Lookup(server.URL)
+	found, loggedIn := a.tokensFor(flag).Lookup(server.URL)
 	if !loggedIn {
 		return nil, false
 	}
@@ -299,6 +299,9 @@ func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
 	}
 	if !pagesSlugRe.MatchString(slug) {
 		return usageError(fmt.Sprintf("%q cannot name a folder in published/. Use lowercase letters, digits, dashes, dots, and underscores, as in --slug results", slug))
+	}
+	if err := checkOutsideSource(opts.path, filepath.Join(g.dir, "published", slug)); err != nil {
+		return err
 	}
 	var files map[string]string
 	var sources []string

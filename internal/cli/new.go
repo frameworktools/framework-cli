@@ -420,6 +420,11 @@ func linkProjectTo(cmd *cobra.Command, out io.Writer, link *cloudLink, dir strin
 		fmt.Fprintln(out, "Kept the FW_PROJECT_TOKEN already in .env; fw did not link the project again.")
 		return nil
 	}
+	// Before minting: a token that can't be written would be left live
+	if project.EnvTracked(dir) {
+		return fmt.Errorf("git tracks %s, so the project token would be committed. "+
+			"Run `git rm --cached .env`, add .env to .gitignore, then run fw project link in %s", filepath.Join(dir, ".env"), dir)
+	}
 	if link.slug != "" {
 		hostname, _ := os.Hostname()
 		minted, err := link.client.NewPullToken(cmd.Context(), link.slug, "fw on "+hostname)
@@ -432,10 +437,6 @@ func linkProjectTo(cmd *cobra.Command, out io.Writer, link *cloudLink, dir strin
 				url = normalized
 			}
 		}
-	}
-	if project.EnvTracked(dir) {
-		return fmt.Errorf("git tracks %s, so the project token would be committed. "+
-			"Run `git rm --cached .env`, add .env to .gitignore, then run fw project link in %s", filepath.Join(dir, ".env"), dir)
 	}
 	ignored, err := project.IgnoreEnv(dir)
 	if err != nil {

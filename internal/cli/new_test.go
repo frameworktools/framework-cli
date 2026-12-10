@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
+	"github.com/frameworktools/framework-cli/internal/cloud"
 	"github.com/frameworktools/framework-cli/internal/engine"
 	"github.com/frameworktools/framework-cli/internal/project"
 	"github.com/frameworktools/framework-cli/internal/stata"
@@ -642,5 +647,33 @@ func TestNewDefaultsToStandardProject(t *testing.T) {
 	usage := newNewCmd(h.app).Flags().Lookup("type").Usage
 	if !strings.Contains(usage, "project (the Standard Project, the default)") {
 		t.Errorf("--type help: %s", usage)
+	}
+}
+
+// A project whose .env git tracks gets no pull token minted: it couldn't
+// be written anyway
+func TestLinkMintsNoTokenForATrackedEnv(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	srv := fakeCloud(t)
+	dir := t.TempDir()
+	write(t, dir, ".env", "OTHER=1\n")
+	for _, args := range [][]string{{"init", "-q"}, {"add", ".env"}} {
+		c := exec.Command("git", args...) // #nosec G204 -- fixed git subcommands
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	before := minted
+	link := &cloudLink{slug: "vaccine-study", client: cloud.NewClient(srv.URL, "user-tok"), url: srv.URL}
+	if err := linkProjectTo(cmd, io.Discard, link, dir); err == nil || !strings.Contains(err.Error(), "git tracks") {
+		t.Fatalf("got %v", err)
+	}
+	if minted != before {
+		t.Error("minted a pull token it couldn't write")
 	}
 }
