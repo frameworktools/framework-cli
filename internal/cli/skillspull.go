@@ -82,6 +82,10 @@ func projectSkillsDirs(root string, s skillsSpec) ([]string, error) {
 
 // pullJSON is fw skills pull --json.
 type pullJSON struct {
+	review  skillsync.PullResult
+	dir     string
+	sources []skillsync.Source
+	table   string
 	Source  string                  `json:"source"`
 	DryRun  bool                    `json:"dry_run"`
 	Skills  []skillsync.SkillStatus `json:"skills"`
@@ -119,6 +123,11 @@ func newSkillsPullCmd(a *app) *cobra.Command {
 				if a.jsonOut {
 					return usageError("--json is for Stata projects; R and Python print their own summary")
 				}
+				if a.getenv("FW_PROJECT_TOKEN") != "" {
+					if _, err := a.projectServer(root, ""); err != nil {
+						return err
+					}
+				}
 				command, err := a.engines.PullSkills(p, overwrite, dryRun)
 				if err != nil {
 					return err
@@ -153,6 +162,9 @@ func (a *app) pullStataSkills(cmd *cobra.Command, root string, overwrite, dryRun
 	out, err := a.stataSkills(cmd.Context(), root, overwrite, dryRun, skillsync.DefaultCommands)
 	if err != nil {
 		return err
+	}
+	if dryRun && out.table != "" {
+		out.Notes = append(out.Notes, "Would refresh the Skills table in "+out.table+".")
 	}
 	if a.jsonOut {
 		return writeJSON(cmd.OutOrStdout(), out)
@@ -215,6 +227,13 @@ func (a *app) stataSkills(ctx context.Context, root string, overwrite, dryRun bo
 	if err != nil {
 		return out, err
 	}
+	out.dir, out.sources, out.review = dirs[0], offer.Skills, res
+	return out.finish(root, res, dryRun)
+}
+
+func (out pullJSON) finish(root string, res skillsync.PullResult, dryRun bool) (pullJSON, error) {
+	wasPreview := out.DryRun
+	out.DryRun = dryRun
 	out.Skills, out.Counts = res.Skills, res.Counts
 	if res.Backups != nil {
 		out.Backups = res.Backups
@@ -225,18 +244,31 @@ func (a *app) stataSkills(ctx context.Context, root string, overwrite, dryRun bo
 	for _, k := range []string{"added", "restored", "updated", "current", "edited", "replaced", "diverged", "missing", "removed", "unavailable", "failed", "kept", "untracked"} {
 		out.Counts[k] += 0
 	}
-	if !dryRun {
-		names, err := orderedSkills(root, dirs[0], offer.Skills)
-		if err != nil {
-			return out, err
-		}
-		if file, err := skillsync.RefreshSkillsTable(root, dirs[0], names); err != nil {
-			return out, err
-		} else if file != "" {
-			out.Notes = append(out.Notes, "Refreshed the Skills table in "+file+".")
+	names, err := orderedSkills(root, out.dir, out.sources)
+	if err != nil {
+		return out, err
+	}
+	if dryRun {
+		for _, step := range res.Steps {
+			if (step.Action == skillsync.ActionWrite || step.Action == skillsync.ActionCopy) && filepath.ToSlash(filepath.Dir(step.Path)) == out.dir && !contains(names, step.Name) {
+				names = append(names, step.Name)
+			}
 		}
 	}
+	// A no-change combined preview must never trigger a context-file
+	// rewrite, even if a table was added while another section was reviewed.
 	out.Message = pullSummary(out.Counts, dryRun)
+	if !dryRun && wasPreview && out.table == "" && res.Counts["updated"]+res.Counts["replaced"] == 0 {
+		return out, nil
+	}
+	file, err := skillsync.SkillsTableUpdate(root, out.dir, names, dryRun)
+	if err != nil {
+		return out, err
+	}
+	out.table = file
+	if file != "" && !dryRun {
+		out.Notes = append(out.Notes, "Refreshed the Skills table in "+file+".")
+	}
 	return out, nil
 }
 
@@ -311,9 +343,9 @@ func (a *app) cloudSkills(ctx context.Context, root string, notes *[]string, ass
 	if token == "" {
 		return nil, reasonNotLinked, nil
 	}
-	server, err := a.server("", cloud.ProjectScope)
+	server, err := a.projectServer(root, "")
 	if err != nil {
-		return nil, err.Error(), nil
+		return nil, "", err
 	}
 	raw, _, err := cloud.NewClient(server.URL, token).Pull(ctx)
 	if err != nil {
@@ -321,9 +353,9 @@ func (a *app) cloudSkills(ctx context.Context, root string, notes *[]string, ass
 		case cloud.IsOffline(err):
 			return nil, "cannot reach " + cloud.Host(server.URL), nil
 		case status == 401 || status == 403:
-			return nil, fmt.Sprintf("%s refused the project token", cloud.Host(server.URL)), nil
+			return nil, "", fmt.Errorf("%s refused the project token: %w", cloud.Host(server.URL), err)
 		default:
-			return nil, err.Error(), nil
+			return nil, "", err
 		}
 	}
 	var env spec.Envelope

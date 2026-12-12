@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.11
+
+- When exporting `FW_PROJECT_TOKEN`, set `FW_CLOUD_URL` alongside it or use an explicit `--url`. A conflicting project server stops the request. Linking refuses symbolic links and replaces the project’s `.env` without modifying hard-linked files.
+- GitHub Pages publishing checks the push destination, commits only generated changes, and verifies delivery on unchanged retries. HTML reports include only the referenced sibling resource folders.
+- Static publishing protects local edits, source files, and prior versions. Republishing an intact archive restores missing latest files. S3 publishing uses a temporary lock per prefix and requires conditional object creation and deletion permissions.
+- Stata pulls apply the reviewed skills plan, preserve custom instructions, reject unsupported catalog YAML, and report rejected project tokens with exit code 3. Upgrades select the nearest legacy project.
+- Project downloads reject oversized responses and ZIP entries before installing partial files.
+
 ## 0.8.10
 
 - Security: `FW_CLOUD_TOKEN` and `FW_TOKEN_FILE` go only to the server the user scope names: `--url`, `FW_CLOUD_URL` in the environment, or the saved login. A server named in a project's `.env`, layers, or `.framework/skills.lock.json` no longer gets them. A server URL from the lock or layers that isn't a valid server URL, such as plain http to a remote host, gets no token at all.

@@ -188,7 +188,7 @@ func dataError(client *cloud.Client, err error) error {
 	case status == 404:
 		return fmt.Errorf("this Framework Cloud server (%s) has no data registry endpoint yet; nothing was changed", host)
 	case status == 401 || status == 403:
-		return fmt.Errorf("data registry not read: Framework Cloud refused the project token (%s). Check FW_PROJECT_TOKEN in the project's .env; nothing was changed", host)
+		return &exitError{code: exitAuth, err: fmt.Errorf("data registry not read: Framework Cloud refused the project token (%s). Check FW_PROJECT_TOKEN in the project's .env; nothing was changed", host)}
 	case status == 422 && errors.As(err, &apiErr):
 		return fmt.Errorf("data registry refused by Framework Cloud: %s; nothing was changed", strings.TrimSuffix(apiErr.Message, "."))
 	default:

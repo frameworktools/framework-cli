@@ -192,6 +192,11 @@ func (a *app) handOffSetup(cmd *cobra.Command, root, what, question string, yes,
 	if a.projectToken(root) == "" {
 		return errNotLinked{}
 	}
+	if a.getenv("FW_PROJECT_TOKEN") != "" {
+		if _, err := a.projectServer(root, ""); err != nil {
+			return err
+		}
+	}
 	run := func(mode engine.SetupMode) error {
 		command, err := build(mode)
 		if err != nil {
@@ -235,7 +240,7 @@ func (a *app) setupClient(root string) (*cloud.Client, error) {
 	if token == "" {
 		return nil, errNotLinked{}
 	}
-	server, err := a.server("", cloud.ProjectScope)
+	server, err := a.projectServer(root, "")
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +270,7 @@ func fetchSetup(ctx context.Context, client *cloud.Client) (cloudSetup, error) {
 	case status == 404:
 		return s, fmt.Errorf("this Framework Cloud server (%s) has no setup endpoint yet; nothing was changed. fw skills pull updates the skills", host)
 	case status == 401 || status == 403:
-		return s, fmt.Errorf("project not read: Framework Cloud not reached (%s refused the project token); nothing was changed", host)
+		return s, &exitError{code: exitAuth, err: fmt.Errorf("project not read: Framework Cloud not reached (%s refused the project token); nothing was changed", host)}
 	default:
 		return s, fmt.Errorf("project not read: Framework Cloud not reached (%w); nothing was changed", err)
 	}
@@ -366,6 +371,7 @@ func applyParts(parts []*syncPart) syncOutcome {
 		err := p.err
 		if err == nil && p.apply != nil {
 			err = p.apply()
+			p.err = err
 		}
 		switch {
 		case err != nil:
@@ -395,7 +401,13 @@ func partialError(command, done string, parts []*syncPart, o syncOutcome) error 
 			reasons = append(reasons, fmt.Sprintf("%s (%s)", p.label, r))
 		}
 	}
-	return errors.New(msg + "Not " + strings.ToLower(done) + ": " + strings.Join(reasons, "; ") + ".")
+	err := errors.New(msg + "Not " + strings.ToLower(done) + ": " + strings.Join(reasons, "; ") + ".")
+	for _, p := range parts {
+		if exitCode(p.err) == exitAuth {
+			return &exitError{code: exitAuth, err: err}
+		}
+	}
+	return err
 }
 
 // partNames are the JSON names of the parts in o's lists.
@@ -476,6 +488,9 @@ func (a *app) pullStata(cmd *cobra.Command, root string, overwrite, yes, dryRun 
 				skills.lines = append(skills.lines, line)
 			}
 		}
+		if plan.table != "" {
+			skills.lines = append(skills.lines, "  Refresh the Skills table in "+plan.table+".")
+		}
 		if len(skills.lines) > 0 {
 			for _, n := range plan.Notes {
 				skills.lines = append(skills.lines, "  "+n)
@@ -490,12 +505,16 @@ func (a *app) pullStata(cmd *cobra.Command, root string, overwrite, yes, dryRun 
 		}
 		skills.failed = strings.Join(failed, "; ")
 		c := plan.Counts
-		skills.pending = c["added"]+c["restored"]+c["updated"]+c["replaced"] > 0
+		skills.pending = c["added"]+c["restored"]+c["updated"]+c["replaced"] > 0 || plan.table != ""
 		skills.quiet = len(skills.lines) == 0
 		// Always applied, even with no file to write: the lock may still
 		// change, as when a folder fw skills copy filled joins its skill
 		skills.apply = func() error {
-			res, err := a.stataSkills(ctx, root, overwrite, false, syncCommands)
+			applied, err := plan.review.Apply()
+			if err != nil {
+				return err
+			}
+			res, err := plan.finish(root, applied, false)
 			if err != nil {
 				return err
 			}
@@ -547,6 +566,11 @@ func (a *app) pullStata(cmd *cobra.Command, root string, overwrite, yes, dryRun 
 	// skill that can't be pushed fails fw push
 	refused := &exitError{code: 1, silent: true, reason: "skill_pull_refused"}
 	if dryRun {
+		for _, part := range parts {
+			if exitCode(part.err) == exitAuth {
+				return finish(part.err)
+			}
+		}
 		if planFailed {
 			return finish(refused)
 		}
@@ -663,6 +687,11 @@ func (a *app) pushStata(cmd *cobra.Command, root, server string, remove, force, 
 		return err
 	}
 	if dryRun {
+		for _, part := range parts {
+			if exitCode(part.err) == exitAuth {
+				return finish(part.err)
+			}
+		}
 		// A skill that can't be pushed, such as a diverged one, fails a dry
 		// run too, as in fw skills push
 		for _, p := range parts {

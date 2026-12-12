@@ -68,6 +68,9 @@ func (a *app) createLink(cmd *cobra.Command, root string, o createOptions) (crea
 	}
 	ctx := cmd.Context()
 
+	if err := project.CheckEnvTarget(root); err != nil {
+		return createdLink{}, err
+	}
 	// 1. Already linked: say so and change nothing.
 	if token := project.EnvValue(root, "FW_PROJECT_TOKEN"); token != "" {
 		slug := ""

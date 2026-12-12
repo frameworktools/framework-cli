@@ -210,3 +210,23 @@ func TestLinkCloudTightensMode(t *testing.T) {
 		t.Errorf("mode %v, %v", info.Mode().Perm(), err)
 	}
 }
+
+func TestLinkCloudReplacesHardLink(t *testing.T) {
+	dir := t.TempDir()
+	notes := filepath.Join(dir, "notes")
+	if err := os.WriteFile(notes, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(notes, filepath.Join(dir, ".env")); err != nil {
+		t.Skip(err)
+	}
+	if _, err := LinkCloud(dir, "project-token", "https://example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(notes); err != nil || string(got) != "keep" {
+		t.Fatal("modified shared file", err)
+	}
+	if EnvValue(dir, "FW_PROJECT_TOKEN") != "project-token" {
+		t.Fatal("missing token")
+	}
+}

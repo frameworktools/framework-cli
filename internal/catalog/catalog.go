@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -267,6 +268,9 @@ func Open(root string) (*File, error) {
 	}
 	data := get(config, "data")
 	if data != nil && data.Kind == yaml.ScalarNode && data.Tag != "!!null" {
+		if data.Tag != "!!str" || data.Value == "" {
+			return nil, errors.New("data must be a mapping or a split file path")
+		}
 		split := data.Value
 		if !filepath.IsAbs(split) {
 			split = filepath.Join(root, filepath.FromSlash(split))
@@ -290,11 +294,17 @@ func Open(root string) (*File, error) {
 			// A split file without the data key holds the catalog itself
 			inner = holder
 		}
+		if err := validateCatalog(inner); err != nil {
+			return nil, err
+		}
 		inner = asMapping(holder, "data", inner)
 		return &File{path: split, doc: sdoc, data: inner}, nil
 	}
 	if data == nil {
 		data = set(config, "data", &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+	}
+	if err := validateCatalog(data); err != nil {
+		return nil, err
 	}
 	data = asMapping(config, "data", data)
 	return &File{path: settings, doc: doc, data: data}, nil
@@ -306,20 +316,54 @@ func readDoc(path string) (*yaml.Node, error) {
 		return nil, err
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%s: expected a single YAML document", filepath.Base(path))
 	}
 	if doc.Kind == 0 {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
+	if top(&doc).Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s: expected a YAML mapping", filepath.Base(path))
+	}
+	// Decoding into a Node alone does not check duplicate keys.
+	var checked map[string]any
+	if err := doc.Decode(&checked); err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+	}
 	return &doc, nil
 }
 
-func top(doc *yaml.Node) *yaml.Node {
-	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-		doc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+func top(doc *yaml.Node) *yaml.Node { return doc.Content[0] }
+
+func validateCatalog(node *yaml.Node) error {
+	if node.Tag == "!!null" {
+		return nil
 	}
-	return doc.Content[0]
+	if node.Kind != yaml.MappingNode {
+		return errors.New("data must be a mapping")
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		key, v := node.Content[i], node.Content[i+1]
+		switch {
+		case key.Tag != "!!str":
+			return errors.New("data keys must be strings")
+		case v.Kind == yaml.MappingNode:
+			if p := get(v, "path"); p != nil {
+				if p.Tag != "!!str" || p.Value == "" {
+					return fmt.Errorf("data: invalid path for %s", key.Value)
+				}
+			} else if err := validateCatalog(v); err != nil {
+				return err
+			}
+		case v.Tag != "!!str" && v.Tag != "!!null":
+			return fmt.Errorf("data: unsupported entry for %s", key.Value)
+		}
+	}
+	return nil
 }
 
 // asMapping makes the catalog a block mapping, replacing a null or empty

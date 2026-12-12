@@ -44,7 +44,7 @@ func TestPullStata(t *testing.T) {
 	out, _, err := h.run(t, "", "pull", "--dry-run")
 	want := "Changes from Framework Cloud:\n" +
 		"Packages: not managed for Stata projects\n" +
-		"Skills:\n  2 to add\n" +
+		"Skills:\n  2 to add\n  Refresh the Skills table in AGENTS.md.\n" +
 		"Data registry (revision data-1):\n  Entries to add: inputs.final.analysis\n"
 	if err != nil || out != want {
 		t.Fatalf("dry run: %v\n%s", err, out)
@@ -232,7 +232,7 @@ func TestPushStataNotSignedIn(t *testing.T) {
 }
 
 func TestPullPushRunLanguagePackage(t *testing.T) {
-	h := newHarness(t, map[string]string{"FW_PROJECT_TOKEN": "proj-tok"})
+	h := newHarness(t, map[string]string{"FW_PROJECT_TOKEN": "proj-tok", "FW_CLOUD_URL": "https://cloud.example"})
 	f := &fakeEngines{}
 	f.install(h, "Rscript", "uv")
 	r := filepath.Join(h.app.home, "r")
@@ -282,7 +282,7 @@ func TestPullPushRunLanguagePackage(t *testing.T) {
 }
 
 func TestPullMissingPackageFunction(t *testing.T) {
-	h := newHarness(t, map[string]string{"FW_PROJECT_TOKEN": "proj-tok"})
+	h := newHarness(t, map[string]string{"FW_PROJECT_TOKEN": "proj-tok", "FW_CLOUD_URL": "https://cloud.example"})
 	f := &fakeEngines{}
 	f.install(h, "Rscript")
 	h.app.engines.Probe = func(engine.Command) bool { return false }

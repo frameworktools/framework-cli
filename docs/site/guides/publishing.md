@@ -179,7 +179,7 @@ Projects backed by a GitHub repository can publish static artifacts directly to 
 fw publish outputs/notebooks/results.html --to github --slug results
 ```
 
-`fw` writes the artifact bundle to `published/<slug>/`, archives earlier versions under `published/<slug>/v/<N>/`, updates `published/index.html` and `published/index.json`, commits only those `published/` paths (leaving other staged work untouched), and pushes. Force-add rules ensure Quarto `*_files/` assets are included even when `*_files/` appears in `.gitignore`. If the rendered output has not changed, `fw` skips creating a duplicate version or commit. Artifact files go straight to GitHub without passing through Framework Cloud.
+`fw` writes the artifact bundle to `published/<slug>/`, archives earlier versions under `published/<slug>/v/<N>/`, updates `published/index.html` and `published/index.json`, commits only those `published/` paths (leaving other staged work untouched), and pushes. Force-add rules ensure Quarto `*_files/` assets are included even when `*_files/` appears in `.gitignore`. If the rendered output has not changed, `fw` checks the remote branch before reporting success. After a failed push, review pending commits and push the publication to the selected remote and branch before retrying. A separate push URL must point to the same GitHub repository. Multiple push URLs are refused. Artifact files go straight to GitHub without passing through Framework Cloud.
 
 > [!WARNING]
 > GitHub Pages sites are publicly accessible on the internet even when the underlying GitHub repository is private.
@@ -231,10 +231,14 @@ fw publish outputs/model.json --to pages --yes
 
 Folder, GitHub, and S3 destinations write a self-contained offline reader, a `framework.bundle/v1` manifest with SHA-256 checksums, immutable `<slug>/v/<N>/` version archives, and a root index (`index.html` and `index.json`). Structured `framework.artifact/v1` JSON files render interactively in the offline reader, while arbitrary JSON files remain downloadable files. Slugs normalize underscores and periods to lowercase hyphens.
 
+Keep source files outside the published artifact folder. Before republishing, `fw` checks the last archive and the latest files against their manifest. Move extra files and save local edits elsewhere before retrying. An identical publish can restore a missing latest file from an intact version. The names `v` and `artifact.json` are reserved at the top level in any letter case.
+
 Folder destinations require an explicit `visibility` field (`public` or `private`); Framework does not modify filesystem or network-share permissions. Set an optional `url` when the folder is served over HTTP; otherwise receipts record the local path without sending local filesystem paths to Framework Cloud.
 
 Destination credentials in `settings.yml` must use `env("VARIABLE")` or `env("VARIABLE", "")` references. Literal credentials, non-empty defaults such as `env("VARIABLE", "secret")`, and URLs with embedded passwords are rejected. S3 `access_key_id`, `secret_access_key`, and `session_token` values pass through to the AWS CLI environment. Legacy `private: true` maps to `visibility: private` when `visibility` is omitted.
 
 S3 destinations require the `aws` CLI (`endpoint` selects an S3-compatible provider). Before uploading, `fw` checks `get-bucket-policy-status` to verify that bucket public/private status matches the declared `visibility` (and for `visibility: private`, verifies all four S3 Public Access Block flags). Bucket policies govern reader access; `fw` never sets object ACLs.
+
+S3 publishing requires conditional object creation (`put-object --if-none-match '*'`) and permission to delete the temporary `.framework-publish.lock` object under the destination prefix. This prevents two publishers from choosing the same archive number. If a publish is interrupted, confirm that no writer is active and inspect the latest version before removing a leftover lock.
 
 Static destinations reject passwords, expiration dates, and `unlisted` visibility. After a non-Cloud publish completes in a linked project, `fw` records artifact metadata on Framework Cloud; if that tracking request fails, `fw` prints a warning and keeps the published files intact.

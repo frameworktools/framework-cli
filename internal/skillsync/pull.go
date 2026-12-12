@@ -83,8 +83,53 @@ type PullOptions struct {
 	Commands Commands
 }
 
+// A dry run retains the exact offer and disk observations until confirmation.
+type pullPlan struct {
+	root     string
+	disk     Disk
+	lock     Lock
+	plan     PlanResult
+	commands Commands
+}
+
+// Apply applies a reviewed pull without fetching or replanning.
+func (r PullResult) Apply() (PullResult, error) {
+	p := r.review
+	if p == nil {
+		return PullResult{}, fmt.Errorf("no reviewed pull to apply")
+	}
+	release, err := lockSync(p.root)
+	if err != nil {
+		return PullResult{}, err
+	}
+	defer release()
+	current, err := ReadLock(p.root)
+	if err != nil {
+		return PullResult{}, err
+	}
+	if !current.equal(p.lock) {
+		return PullResult{}, fmt.Errorf("skills lock changed during review; run fw pull again")
+	}
+	if !acts(p.plan.Steps) {
+		return r, nil
+	}
+	done, err := applyWrites(p.root, p.disk, p.lock, p.plan)
+	if err != nil {
+		return PullResult{}, err
+	}
+	r.Steps, r.Backups, r.Saved = done.steps, done.backups, done.saved
+	r.Rows = buildRows(done.steps, CommandPull)
+	r.Skills = statuses(p.root, r.Rows, p.commands, false)
+	r.Counts = map[string]int{}
+	for _, s := range r.Skills {
+		r.Counts[s.Status]++
+	}
+	return r, nil
+}
+
 // PullResult lists the result rows, in the setup's order, then the rest.
 type PullResult struct {
+	review  *pullPlan
 	Skills  []SkillStatus  `json:"skills"`
 	Counts  map[string]int `json:"counts"`
 	Backups []string       `json:"backups,omitempty"`
@@ -186,6 +231,9 @@ func Pull(o PullOptions) (PullResult, error) {
 	c := o.Commands
 	if c.Pull == "" {
 		c = DefaultCommands
+	}
+	if o.DryRun && command == CommandPull {
+		res.review = &pullPlan{root, disk, lock, plan, c}
 	}
 	res.Steps, res.Rows = steps, buildRows(steps, command)
 	res.Skills = statuses(root, res.Rows, c, false)

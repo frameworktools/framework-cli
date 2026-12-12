@@ -193,3 +193,34 @@ func TestIndexKeepsASitesOwnIndex(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestHardLinkCannotRewriteArchive(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "report.html")
+	root := t.TempDir()
+	publish := func(content string) {
+		if err := os.WriteFile(src, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := Build(map[string]string{src: "index.html"}, "report", "Report", "", "html", "index.html", "test", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(b.Dir)
+		if _, err = Folder(b, root, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish("one")
+	archive := filepath.Join(root, "report/v/1/index.html")
+	latest := filepath.Join(root, "report/index.html")
+	if err := os.Remove(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(archive, latest); err != nil {
+		t.Skip(err)
+	}
+	publish("two")
+	if b, err := os.ReadFile(archive); err != nil || string(b) != "one" {
+		t.Fatal("archive changed", err)
+	}
+}

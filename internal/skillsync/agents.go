@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -22,7 +23,7 @@ var skillDescriptions = map[string]string{
 	"ggplot2-figures":          "accurate ggplot2 figures, from exploring data to publication",
 }
 
-var skillsHeading = regexp.MustCompile(`^## Skills\b`)
+var fence = regexp.MustCompile("^[ ]{0,3}(`{3,}|~{3,})")
 
 // SkillsTable is the body of AGENTS.md's Skills section, as R writes it.
 func SkillsTable(root, dir string, names []string) string {
@@ -71,46 +72,72 @@ func frontmatterDescription(path string) string {
 	return ""
 }
 
-// RefreshSkillsTable rewrites the Skills section of the project's AI context
-// file (AGENTS.md, or CLAUDE.md in older projects) to list names in dir. A
-// file without a Skills section is left alone. It returns the file it
-// changed, or "".
-func RefreshSkillsTable(root, dir string, names []string) (string, error) {
+// SkillsTableUpdate replaces only the generated block. Custom prose, other
+// headings and examples inside fenced code blocks belong to the user.
+func SkillsTableUpdate(root, dir string, names []string, dryRun bool) (string, error) {
 	file := "AGENTS.md"
-	if _, err := os.Stat(filepath.Join(root, file)); err != nil {
+	if _, err := os.Lstat(filepath.Join(root, file)); os.IsNotExist(err) {
 		file = "CLAUDE.md"
 	}
 	path := filepath.Join(root, file)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", nil
+		return "", err
 	}
 	text := string(data)
-	lines := strings.Split(text, "\n")
-	start := -1
+	eol := "\n"
+	if strings.Contains(text, "\r\n") {
+		eol = "\r\n"
+	}
+	lines := strings.Split(text, eol)
+	inside := ""
 	for i, line := range lines {
-		if skillsHeading.MatchString(line) {
-			start = i
-			break
+		if inside != "" {
+			if strings.HasPrefix(strings.TrimSpace(line), inside) && strings.Trim(strings.TrimSpace(line), inside[:1]) == "" {
+				inside = ""
+			}
+			continue
 		}
-	}
-	if start < 0 {
-		return "", nil
-	}
-	end := len(lines)
-	for i := start + 1; i < len(lines); i++ {
-		if strings.HasPrefix(lines[i], "## ") || strings.HasPrefix(lines[i], "# ") {
-			end = i
-			break
+		if m := fence.FindStringSubmatch(line); m != nil {
+			inside = m[1]
+			continue
 		}
+		if strings.TrimSpace(line) != "## Skills" {
+			continue
+		}
+		start := i + 1
+		for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+			start++
+		}
+		legacy := strings.Split(SkillsTable(root, dir, nil), "\n")
+		end := start + len(legacy)
+		if end > len(lines) || !slices.Equal(lines[start:end], legacy) {
+			continue
+		}
+		for end < len(lines) && strings.HasPrefix(lines[end], "| `") && strings.HasSuffix(lines[end], "/SKILL.md` |") {
+			end++
+		}
+		body := strings.ReplaceAll(SkillsTable(root, dir, names), "\n", eol)
+		if strings.Join(lines[start:end], eol) == body {
+			return "", nil
+		}
+		if !dryRun {
+			out := strings.Join(slices.Concat(lines[:start], []string{body}, lines[end:]), eol)
+			if err := os.WriteFile(path, []byte(out), info.Mode().Perm()); err != nil {
+				return "", err
+			}
+		}
+		return file, nil
 	}
-	body := append([]string{lines[start], ""}, strings.Split(SkillsTable(root, dir, names), "\n")...)
-	if end < len(lines) {
-		body = append(body, "")
-	}
-	out := strings.Join(append(append(append([]string{}, lines[:start]...), body...), lines[end:]...), "\n")
-	if out == text {
-		return "", nil
-	}
-	return file, os.WriteFile(path, []byte(out), 0644)
+	return "", nil
 }

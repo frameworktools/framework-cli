@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"errors"
+
+	"github.com/frameworktools/framework-cli/internal/cloud"
 	"github.com/frameworktools/framework-cli/internal/project"
 )
 
@@ -35,4 +38,30 @@ func (a *app) projectToken(root string) string {
 		return token
 	}
 	return project.EnvValue(root, "FW_PROJECT_TOKEN")
+}
+
+// projectServer keeps a process credential bound to a process-selected
+// server. A checked-out project's settings cannot redirect that credential.
+func (a *app) projectServer(root, flag string) (cloud.Server, error) {
+	if a.getenv("FW_PROJECT_TOKEN") == "" {
+		return a.server(flag, cloud.ProjectScope)
+	}
+	if flag != "" {
+		return a.server(flag, cloud.UserScope)
+	}
+	raw := a.getenv("FW_CLOUD_URL")
+	if raw == "" {
+		return cloud.Server{}, errors.New("FW_PROJECT_TOKEN in the environment requires FW_CLOUD_URL in the environment or --url")
+	}
+	server, err := cloud.Normalize(raw)
+	if err != nil {
+		return cloud.Server{}, err
+	}
+	if local := project.EnvValue(root, "FW_CLOUD_URL"); local != "" {
+		u, err := cloud.Normalize(local)
+		if err != nil || u != server {
+			return cloud.Server{}, errors.New("the project and environment name different Framework Cloud servers. Unset FW_PROJECT_TOKEN to use the project link, or explicitly select the server with --url")
+		}
+	}
+	return cloud.Server{URL: server, Source: "the FW_CLOUD_URL environment variable"}, nil
 }

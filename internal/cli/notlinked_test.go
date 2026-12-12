@@ -41,7 +41,9 @@ func TestPullPushNotLinked(t *testing.T) {
 		}
 	}
 	// A token in the environment links it, as in CI
-	h.app.getenv = func(k string) string { return map[string]string{"FW_PROJECT_TOKEN": "proj-tok"}[k] }
+	h.app.getenv = func(k string) string {
+		return map[string]string{"FW_PROJECT_TOKEN": "proj-tok", "FW_CLOUD_URL": "https://cloud.example"}[k]
+	}
 	h.app.cwd = r
 	if _, _, err := h.run(t, "", "pull", "--yes"); err != nil || len(f.ran) != 1 {
 		t.Errorf("token in the environment: %v %v", err, f.ran)

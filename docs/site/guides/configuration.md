@@ -16,14 +16,14 @@ Account-scoped commands (`fw status`, `fw logout`, `fw projects list`, `fw bluep
 2. `FW_CLOUD_URL` environment variable
 3. Last server saved by `fw login`, `framework::cloud_login()`, or `framework-py`
 
-Project-scoped commands (`fw publish`, `fw project push-spec`, `fw project status`, `fw pull`, `fw push`, `fw data pull`, `fw data push`, `fw skills pull`) use this order, so each project stays bound to the server that issued its token:
+When using a project token from a project’s `.env`, project-scoped commands (`fw publish`, `fw project push-spec`, `fw project status`, `fw pull`, `fw push`, `fw data pull`, `fw data push`, `fw skills pull`) use this order, so each project stays bound to the server that issued its token:
 
 1. `--url` flag
 2. `FW_CLOUD_URL` in the project's `.env`
 3. `FW_CLOUD_URL` environment variable
 4. Saved login server, only for a project without `FW_PROJECT_TOKEN`. When saved logins name different servers, the command fails and asks for `FW_CLOUD_URL` in `.env`.
 
-A project with `FW_PROJECT_TOKEN` but no `FW_CLOUD_URL` never uses the saved login: the command fails and asks for `FW_CLOUD_URL` in `.env` or `--url`. Every link writes both, so this happens only after a hand edit.
+A project token never falls back to a saved login. If you export `FW_PROJECT_TOKEN`, export `FW_CLOUD_URL` alongside it. When the project file and environment name different servers, the command stops before sending the token. Unset the exported token to use the project link, or pass `--url` on commands that support an explicit override.
 
 With none of these set, commands exit with an error. They never fall back to `https://framework.pub`. `fw login` without `--url`, `FW_CLOUD_URL`, or a saved login names `https://framework.pub` and asks before connecting.
 
@@ -50,7 +50,7 @@ Plain `http://` URLs are permitted only for `localhost` and loopback addresses.
 
 Keyring entries are scoped per server host. `FW_CLOUD_TOKEN` and `FW_TOKEN_FILE` name no server, so `fw` sends them only to the server your own settings name: `--url`, `FW_CLOUD_URL` in the environment, or your last login. A server named only by a project's files, such as its `.env` or skills lock, never gets them. Set `FW_CLOUD_URL` with `FW_CLOUD_TOKEN`.
 
-Project `.env` files store `FW_PROJECT_TOKEN` and `FW_CLOUD_URL`, written by `fw new`, `fw adopt --cloud`, or `fw project link`. `FW_CLOUD_URL` is always the server that issued the token; a different value is replaced. Other lines are kept. `fw` refuses to write a token into a `.env` file tracked by Git.
+Project `.env` files store `FW_PROJECT_TOKEN` and `FW_CLOUD_URL`, written by `fw new`, `fw adopt --cloud`, or `fw project link`. `FW_CLOUD_URL` is always the server that issued the token; a different value is replaced. Other lines are kept. `fw` refuses to write a token into a `.env` file tracked by Git or a symbolic link.
 
 > [!TIP]
 > In CI pipelines, pass `FW_CLOUD_TOKEN` (for account commands) from your CI secret store, and write `FW_PROJECT_TOKEN` (for project commands) to the project's `.env`, rather than running `fw login`. A CI runner has no saved login, so set `FW_CLOUD_URL` too, such as `FW_CLOUD_URL=https://framework.pub`. Without it, or `--url`, `fw` stops with "no Framework Cloud server is chosen" and sends the token nowhere.

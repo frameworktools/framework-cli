@@ -206,7 +206,7 @@ func TestDataStataUnavailable(t *testing.T) {
 }
 
 func TestDataRunsLanguagePackage(t *testing.T) {
-	h := newHarness(t, map[string]string{"FW_PROJECT_TOKEN": "proj-tok"})
+	h := newHarness(t, map[string]string{"FW_PROJECT_TOKEN": "proj-tok", "FW_CLOUD_URL": "https://cloud.example"})
 	f := &fakeEngines{}
 	f.install(h, "Rscript", "uv")
 	r := filepath.Join(h.app.home, "r")

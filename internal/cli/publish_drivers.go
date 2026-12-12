@@ -163,9 +163,10 @@ func buildStatic(opts staticPublishOptions) (*pub.Bundle, error) {
 	if slug == "" {
 		base := filepath.Base(opts.path)
 		if info, e := os.Stat(opts.path); e == nil && !info.IsDir() {
-			base = strings.TrimSuffix(base, filepath.Ext(base))
+			slug = pagesSlug(base)
+		} else {
+			slug = pub.Slug(base)
 		}
-		slug = pub.Slug(base)
 	}
 	if slug == "" || pub.Slug(slug) != slug {
 		return nil, usageError("--slug must use lowercase letters, digits, and single hyphens")
@@ -199,9 +200,6 @@ func buildStatic(opts staticPublishOptions) (*pub.Bundle, error) {
 		entry = filepath.ToSlash(filepath.Clean(filepath.FromSlash(entry)))
 		found := false
 		for _, r := range rels {
-			if r == "artifact.json" || r == "v" || strings.HasPrefix(filepath.ToSlash(r), "v/") {
-				return nil, fmt.Errorf("input contains reserved bundle path %s", r)
-			}
 			files[filepath.Join(opts.path, r)] = filepath.ToSlash(r)
 			found = found || filepath.ToSlash(r) == entry
 		}
@@ -329,6 +327,11 @@ func (a *app) publishStatic(cmd *cobra.Command, d publishDestination, o staticPu
 	}
 	defer os.RemoveAll(b.Dir)
 	where := destinationPath(root, a.home, d.Path)
+	if d.Driver == "folder" {
+		if err := checkBundleSources(b, where); err != nil {
+			return err
+		}
+	}
 	if d.Driver == "s3" {
 		where = "s3://" + d.Bucket + "/" + strings.Trim(d.Prefix, "/")
 	}
@@ -367,8 +370,6 @@ func (a *app) publishStatic(cmd *cobra.Command, d publishDestination, o staticPu
 	return nil
 }
 
-// destinationPath resolves a folder destination's path. ~ is the home
-// folder, and a relative path starts at the project root, wherever fw runs.
 // resolvedPath is p with symbolic links resolved, for a path that may not
 // exist yet: its nearest existing folder is resolved.
 func resolvedPath(p string) (string, error) {
@@ -411,6 +412,25 @@ func checkOutsideSource(source, dest string) error {
 	return nil
 }
 
+// checkBundleSources also checks single files and inferred asset folders.
+func checkBundleSources(b *pub.Bundle, site string) error {
+	dest, err := resolvedPath(filepath.Join(site, b.Manifest.Slug))
+	if err != nil {
+		return err
+	}
+	for _, src := range b.Sources {
+		p, err := resolvedPath(src)
+		if err != nil {
+			return err
+		}
+		if rel, e := filepath.Rel(dest, p); e == nil && filepath.IsLocal(rel) {
+			return usageError("source is inside the published artifact: " + src)
+		}
+	}
+	return nil
+}
+
+// destinationPath resolves ~ and paths relative to the project root.
 func destinationPath(root, home, p string) string {
 	if p == "~" {
 		return home
@@ -456,7 +476,7 @@ func awsEnvironment(d publishDestination) ([]string, error) {
 	return env, nil
 }
 
-func deliverS3(cmd *cobra.Command, b *pub.Bundle, d publishDestination, visibility string) (pub.Receipt, error) {
+func deliverS3(cmd *cobra.Command, b *pub.Bundle, d publishDestination, visibility string) (receipt pub.Receipt, resultErr error) {
 	// Require the bucket policy to control public access. Never change an ACL
 	// implicitly. Check the settings before calling AWS at all.
 	if visibility == "public" && d.Visibility != "public" {
@@ -541,22 +561,43 @@ func deliverS3(cmd *cobra.Command, b *pub.Bundle, d publishDestination, visibili
 			return pub.Receipt{}, usageError("private delivery requires all S3 public access blocks")
 		}
 	}
-	// Read the destination before choosing the next immutable archive number.
-	if err = run("s3", "sync", target, stage, "--only-show-errors"); err != nil {
+	// Serialize updates across the entire prefix, including the shared
+	// indexes. Never delete a lock we failed to acquire.
+	const lockName = ".framework-publish.lock"
+	key := strings.TrimPrefix(prefix+"/"+lockName, "/")
+	if err = run("s3api", "put-object", "--bucket", d.Bucket, "--key", key, "--if-none-match", "*"); err != nil {
+		return pub.Receipt{}, fmt.Errorf("could not acquire %s%s; another publish may be active or conditional writes unavailable: %w", target, lockName, err)
+	}
+	defer func() {
+		if e := run("s3api", "delete-object", "--bucket", d.Bucket, "--key", key); e != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("could not release %s%s; verify the upload before retrying: %w", target, lockName, e))
+		}
+	}()
+	if err = run("s3", "sync", target, stage, "--only-show-errors", "--exclude", lockName); err != nil {
 		return pub.Receipt{}, err
 	}
 	r, err := pub.Folder(b, stage, d.URL)
 	if err != nil {
 		return pub.Receipt{}, err
 	}
-	if err = run("s3", "sync", stage, target, "--only-show-errors"); err != nil {
-		return pub.Receipt{}, err
+	// Upload the selected archive only. Never sync back another slug or
+	// an earlier version from a local snapshot.
+	if r.NewVersion {
+		archive := fmt.Sprintf("%s/v/%d/", b.Manifest.Slug, r.Version)
+		if err = run("s3", "sync", filepath.Join(stage, filepath.FromSlash(archive)), target+archive, "--only-show-errors"); err != nil {
+			return pub.Receipt{}, err
+		}
 	}
 	// The unversioned copy drops files the new version doesn't have. The
 	// v/ archives are left alone
 	latest := filepath.Join(stage, b.Manifest.Slug)
 	if err = run("s3", "sync", latest, target+b.Manifest.Slug+"/", "--only-show-errors", "--delete", "--exclude", "v/*"); err != nil {
 		return pub.Receipt{}, err
+	}
+	for _, name := range pub.ManagedIndexes(stage) {
+		if err = run("s3", "cp", filepath.Join(stage, name), target+name, "--only-show-errors"); err != nil {
+			return pub.Receipt{}, err
+		}
 	}
 	r.Driver = "s3"
 	r.Location = target + b.Manifest.Slug + "/"
