@@ -148,7 +148,11 @@ func (c *Client) doRaw(req *http.Request) (http.Header, []byte, error) {
 		return nil, nil, &UnreachableError{Host: Host(c.URL), Err: err}
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	const maxResponse = 32 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if len(data) > maxResponse {
+		return nil, nil, fmt.Errorf("response from %s exceeds 32 MiB", Host(c.URL))
+	}
 	if err != nil {
 		return nil, nil, &UnreachableError{Host: Host(c.URL), Err: err}
 	}

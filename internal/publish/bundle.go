@@ -68,10 +68,16 @@ func Build(files map[string]string, slug, title, description, kind, original, ge
 		if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 			return fail(fmt.Errorf("invalid bundle path %q", rel))
 		}
-		if seen[clean] {
+		first, _, _ := strings.Cut(filepath.ToSlash(clean), "/")
+		first = strings.TrimRight(first, ". ")
+		if strings.EqualFold(first, "v") || strings.EqualFold(first, "artifact.json") {
+			return fail(fmt.Errorf("reserved bundle path %s", rel))
+		}
+		key := strings.ToLower(clean)
+		if seen[key] {
 			return fail(fmt.Errorf("duplicate bundle path %s", rel))
 		}
-		seen[clean] = true
+		seen[key] = true
 		info, e := os.Lstat(src)
 		if e != nil {
 			return fail(e)

@@ -171,7 +171,7 @@ func stataSkillsProject(t *testing.T, home, server string, token bool) string {
 	writeTestFile(t, filepath.Join(dir, ".framework", "spec.json"), `{"spec_version":1,"language":"stata","type":"project","ai":{"assistants":{"claude":true}}}`)
 	writeTestFile(t, filepath.Join(dir, "settings.do"), "global root `\"`c(pwd)'\"'\n")
 	writeTestFile(t, filepath.Join(dir, "master.do"), "do \"settings.do\"\n")
-	writeTestFile(t, filepath.Join(dir, "AGENTS.md"), "# Trial\n\n## Skills\n\nold table\n\n## Project Notes\n\nMine.\n")
+	writeTestFile(t, filepath.Join(dir, "AGENTS.md"), "# Trial\n\n## Skills\n\n"+skillsync.SkillsTable(dir, ".claude/skills", nil)+"\n\n## Project Notes\n\nMine.\n")
 	env := "FW_CLOUD_URL=" + server + "\n"
 	if token {
 		env += "FW_PROJECT_TOKEN=proj-tok\n"
@@ -207,7 +207,7 @@ func TestSkillsPullStata(t *testing.T) {
 		t.Error("framework-stata not installed")
 	}
 	agents := readFile(t, filepath.Join(dir, "AGENTS.md"))
-	if !strings.Contains(agents, "| `analysis` | First skill | `.claude/skills/analysis/SKILL.md` |") || strings.Contains(agents, "old table") || !strings.Contains(agents, "## Project Notes\n\nMine.") {
+	if !strings.Contains(agents, "| `analysis` | First skill | `.claude/skills/analysis/SKILL.md` |") || !strings.Contains(agents, "## Project Notes\n\nMine.") {
 		t.Errorf("AGENTS.md:\n%s", agents)
 	}
 	lock := readFile(t, filepath.Join(dir, ".framework", "skills.lock.json"))

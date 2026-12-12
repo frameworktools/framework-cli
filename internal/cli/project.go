@@ -69,6 +69,9 @@ func newProjectCmd(a *app) *cobra.Command {
 			if from == "" && !pullToken {
 				return usageError("give --from SLUG, --pull-token, or --create")
 			}
+			if err := project.CheckEnvTarget(root); err != nil {
+				return err
+			}
 			// Check before minting a token that would never be written.
 			if err := a.checkNotLinked(cmd, root, from); errors.Is(err, errAlreadyLinked) {
 				return nil
@@ -208,7 +211,7 @@ func newProjectStatusCmd(a *app) *cobra.Command {
 				res.Cloud.Problem = notLinked("")
 			} else {
 				res.Cloud.Linked = true
-				server, serr := a.server("", cloud.ProjectScope)
+				server, serr := a.projectServer(root, "")
 				if serr != nil {
 					res.Cloud.Problem = serr.Error()
 					code = exitFailure

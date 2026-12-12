@@ -477,10 +477,21 @@ func unzipProject(data []byte, dir string) error {
 	if err != nil {
 		return fmt.Errorf("the download is not a zip: %w", err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil { // #nosec G301 -- a project folder, readable like any other
+	if err := checkEmptyTarget(dir); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0755); err != nil { // #nosec G301 -- project parent
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(dir), ".fw-download-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
 	for _, f := range r.File {
+		if f.UncompressedSize64 > maxZipFile {
+			return fmt.Errorf("downloaded file %s exceeds 256 MiB", f.Name)
+		}
 		raw := strings.ReplaceAll(f.Name, `\`, "/")
 		if path.IsAbs(raw) || contains(strings.Split(raw, "/"), "..") {
 			return fmt.Errorf("unsafe path in the download: %s", f.Name)
@@ -489,7 +500,7 @@ func unzipProject(data []byte, dir string) error {
 		if rest == "" || rest == "." {
 			continue
 		}
-		target := filepath.Join(dir, filepath.FromSlash(rest))
+		target := filepath.Join(stage, filepath.FromSlash(rest))
 		mode := f.Mode()
 		switch {
 		case mode.IsDir():
@@ -511,8 +522,37 @@ func unzipProject(data []byte, dir string) error {
 			return err
 		}
 	}
-	return nil
+	if err := checkEmptyTarget(dir); err != nil {
+		return err
+	}
+	if info, e := os.Lstat(dir); e == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a regular directory", dir)
+		}
+		// An existing empty folder may be the caller's working directory.
+		// Keep its inode and permissions, and install only validated entries.
+		entries, err := os.ReadDir(stage)
+		if err != nil {
+			return err
+		}
+		for i, entry := range entries {
+			name := entry.Name()
+			if err := os.Rename(filepath.Join(stage, name), filepath.Join(dir, name)); err != nil {
+				for _, moved := range entries[:i] {
+					err = errors.Join(err, os.Rename(filepath.Join(dir, moved.Name()), filepath.Join(stage, moved.Name())))
+				}
+				return err
+			}
+		}
+		return nil
+	}
+	if err := os.Chmod(stage, 0755); err != nil { // #nosec G302 -- project directory
+		return err
+	}
+	return os.Rename(stage, dir)
 }
+
+const maxZipFile = 256 << 20
 
 func writeZipFile(f *zip.File, target string, perm os.FileMode) error {
 	src, err := f.Open()
@@ -524,7 +564,11 @@ func writeZipFile(f *zip.File, target string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(dst, io.LimitReader(src, 256<<20)); err != nil {
+	n, err := io.Copy(dst, io.LimitReader(src, maxZipFile+1))
+	if err == nil && (n < 0 || n > maxZipFile || uint64(n) != f.UncompressedSize64) {
+		err = fmt.Errorf("invalid extracted size for %s", f.Name)
+	}
+	if err != nil {
 		_ = dst.Close()
 		return err
 	}

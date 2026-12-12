@@ -13,7 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -50,7 +50,12 @@ type gitRepo struct {
 }
 
 func (g gitRepo) run(args ...string) (string, error) {
+	return g.runInput(nil, args...)
+}
+
+func (g gitRepo) runInput(in io.Reader, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", g.dir}, args...)...) // #nosec G204 -- fixed git subcommands
+	cmd.Stdin = in
 	if g.noPrompt {
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	}
@@ -128,101 +133,9 @@ func defaultBranch(g gitRepo, remote string) string {
 	return ""
 }
 
-var pagesSlugRe = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-
-// pagesSlug turns a file name into a folder name for published/.
+// pagesSlug derives the static slug for a single file.
 func pagesSlug(name string) string {
 	return pub.Slug(strings.TrimSuffix(name, filepath.Ext(name)))
-}
-
-// pagesFiles lists what to copy into published/<slug>/: a source path and
-// its name in that folder. A rendered file becomes index.html, next to the
-// _files folders it refers to. A folder is copied as it is and must open at
-// index.html.
-func pagesFiles(path string) (map[string]string, []string, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, fmt.Errorf("refusing to publish %s: it is a symbolic link", path)
-	}
-	files := map[string]string{}
-	var sources []string
-	add := func(src, dst string) {
-		files[src] = filepath.ToSlash(dst)
-		sources = append(sources, src)
-	}
-	if info.IsDir() {
-		rels, err := bundleFiles(path)
-		if err != nil {
-			return nil, nil, err
-		}
-		hasIndex := false
-		for _, rel := range rels {
-			hasIndex = hasIndex || filepath.ToSlash(rel) == "index.html"
-			add(filepath.Join(path, rel), rel)
-		}
-		if !hasIndex {
-			return nil, nil, fmt.Errorf("%s has no index.html, which GitHub Pages opens first", path)
-		}
-		return files, sources, nil
-	}
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext != ".html" && ext != ".htm" {
-		return nil, nil, fmt.Errorf("fw publishes HTML: a rendered Quarto document or another .html file. Render %s first", filepath.Base(path))
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	dir := filepath.Dir(path)
-	add(path, "index.html")
-	for _, res := range resourceDirs(dir, data) {
-		rels, err := bundleFiles(filepath.Join(dir, res))
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, rel := range rels {
-			add(filepath.Join(dir, res, rel), filepath.Join(res, rel))
-		}
-	}
-	return files, sources, nil
-}
-
-// replaceDir makes dir hold exactly files, mapping source paths to names
-// inside dir.
-func replaceDir(dir string, files map[string]string) error {
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	for src, rel := range files {
-		dst := filepath.Join(dir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-			return err
-		}
-		if err := copyFile(src, dst); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src) // #nosec G304 -- a file the user asked to publish
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644) // #nosec G302 G304 -- published web files
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
 }
 
 // cloudPagesURL asks Framework Cloud for the repository's Pages address.
@@ -267,13 +180,7 @@ func (a *app) cloudPagesURL(ctx context.Context, root, flag string) (pagesURL *s
 	return detail.GitHub.PagesURL, true
 }
 
-type pagesOptions struct {
-	path, slug, urlFlag string
-	includePrivate, yes bool
-	artifact            *staticPublishOptions
-}
-
-func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
+func (a *app) publishToGitHub(cmd *cobra.Command, opts staticPublishOptions) error {
 	root, err := a.requireProject()
 	if err != nil {
 		return err
@@ -293,47 +200,45 @@ func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
 		return err
 	}
 
-	slug := opts.slug
-	if slug == "" {
-		slug = pagesSlug(filepath.Base(opts.path))
-	}
-	if !pagesSlugRe.MatchString(slug) {
-		return usageError(fmt.Sprintf("%q cannot name a folder in published/. Use lowercase letters, digits, dashes, dots, and underscores, as in --slug results", slug))
-	}
-	if err := checkOutsideSource(opts.path, filepath.Join(g.dir, "published", slug)); err != nil {
+	// Resolve the push transport before confirmation. An explicit remote
+	// bypasses branch.pushRemote and remote.pushDefault.
+	pushURL, err := g.run("remote", "get-url", "--push", "--all", remote)
+	if err != nil {
 		return err
 	}
-	var files map[string]string
-	var sources []string
-	var artifact *pub.Bundle
-	if opts.artifact != nil {
-		artifact, err = buildStatic(*opts.artifact)
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(artifact.Dir)
-		slug = artifact.Manifest.Slug
-		sources = artifact.Sources
-		files = map[string]string{}
-		rels, e := bundleFiles(artifact.Dir)
-		if e != nil {
-			return e
-		}
-		for _, rel := range rels {
-			files[filepath.Join(artifact.Dir, rel)] = filepath.ToSlash(rel)
+	if strings.Contains(pushURL, "\n") {
+		return errors.New("multiple push URLs configured; choose a single GitHub destination")
+	}
+	if actualOwner, actualRepo, ok := parseGitHubRemote(pushURL); ok {
+		if !strings.EqualFold(actualOwner, owner) || !strings.EqualFold(actualRepo, repo) {
+			return errors.New("GitHub push URL differs from the selected repository")
 		}
 	} else {
-		files, sources, err = pagesFiles(opts.path)
-		if err != nil {
-			return err
+		// A local mirror selected with insteadOf must be the fetch target too.
+		fetch, e := g.run("remote", "get-url", remote)
+		if e != nil || fetch != pushURL || !filepath.IsAbs(pushURL) {
+			return errors.New("cannot verify GitHub push destination")
 		}
+		fmt.Fprintln(cmd.ErrOrStderr(), "Using local Git mirror "+pushURL)
 	}
-
+	artifact, err := buildStatic(opts)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(artifact.Dir)
+	slug := artifact.Manifest.Slug
+	siteDir := filepath.Join(g.dir, "published")
+	if err := checkOutsideSource(opts.path, filepath.Join(siteDir, slug)); err != nil {
+		return err
+	}
+	if err := checkBundleSources(artifact, siteDir); err != nil {
+		return err
+	}
 	errOut := cmd.ErrOrStderr()
 	rel := "published/" + slug
-	fmt.Fprintf(errOut, "Publishing %s (%d files) to %s/ in %s/%s on GitHub.\n", filepath.Base(opts.path), len(files), rel, owner, repo)
+	fmt.Fprintf(errOut, "Publishing %s (%d files) to %s/ in %s/%s on GitHub.\n", filepath.Base(opts.path), len(artifact.Manifest.Files)+1, rel, owner, repo)
 	fmt.Fprintln(errOut, pagesPublicNote)
-	asked, err := a.checkPrivate(cmd, root, sources, opts.includePrivate, opts.yes)
+	asked, err := a.checkPrivate(cmd, root, artifact.Sources, opts.includePrivate, opts.yes)
 	if err != nil {
 		return err
 	}
@@ -343,13 +248,20 @@ func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
 		}
 	}
 
-	var delivered pub.Receipt
-	if artifact != nil {
-		delivered, err = pub.Folder(artifact, filepath.Join(g.dir, "published"), "")
-		if err != nil {
-			return err
-		}
-	} else if err := replaceDir(filepath.Join(g.dir, "published", slug), files); err != nil {
+	// Never silently include local edits in the publishing commit.
+	protected := []string{rel}
+	for _, name := range pub.ManagedIndexes(siteDir) {
+		protected = append(protected, "published/"+name)
+	}
+	dirty, err := g.run(append([]string{"status", "--porcelain", "--untracked-files=no", "--"}, protected...)...)
+	if err != nil {
+		return err
+	}
+	if dirty != "" {
+		return fmt.Errorf("published paths have local changes; commit or move them before publishing: %s", dirty)
+	}
+	delivered, err := pub.Folder(artifact, siteDir, "")
+	if err != nil {
 		return err
 	}
 	// Measure the complete resulting site, including every retained archive
@@ -361,24 +273,30 @@ func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
 	if err := pagesSiteSizePolicy(siteBytes, errOut); err != nil {
 		return err
 	}
-	if _, err := g.run("add", "-A", "--", rel, "published/index.html", "published/index.json"); err != nil {
-		return err
-	}
-	// R and Python projects ignore *_files/, which holds a Quarto page's
-	// styles and figures. Force-add exactly the files fw wrote, then check
-	// that git has every one before committing.
-	wrote := pagesWritten(g.dir, rel, files, artifact, delivered.Version)
+	wrote := sitePaths(delivered.Written)
+	removed := sitePaths(delivered.Removed)
 	if err := g.addForce(wrote); err != nil {
 		return err
+	}
+	if len(removed) > 0 {
+		if _, err := g.paths(removed, "add", "-u"); err != nil {
+			return err
+		}
 	}
 	if missing, err := g.notStaged(wrote); err != nil {
 		return err
 	} else if len(missing) > 0 {
-		return fmt.Errorf("git did not stage %d published files, such as %s; nothing was committed or pushed. Check the repository's .gitignore and git settings", len(missing), missing[0])
+		return fmt.Errorf("git did not stage %s", missing[0])
 	}
 	res := pagesResult{Driver: "github", Version: delivered.Version}
-	if _, err := g.run("diff", "--cached", "--quiet", "--", rel, "published/index.html", "published/index.json"); err != nil {
-		if _, err := g.run("commit", "-m", "Publish "+slug, "--", rel, "published/index.html", "published/index.json"); err != nil {
+	paths := append(wrote, removed...)
+	changed, err := g.run(append([]string{"diff", "--cached", "--name-only", "--"}, protected...)...)
+	if err != nil {
+		return err
+	}
+	ref := "refs/heads/" + branch
+	if changed != "" {
+		if _, err := g.paths(paths, "commit", "-m", "Publish "+slug); err != nil {
 			return err
 		}
 		sha, err := g.run("rev-parse", "HEAD")
@@ -386,15 +304,28 @@ func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
 			return err
 		}
 		res.Commit = &sha
-		if _, err := g.run("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
-			_, err = g.run("push")
-			if err != nil {
-				return fmt.Errorf("committed %s, but pushing failed: %w. Run git push when it can reach GitHub", sha[:7], err)
-			}
-		} else if _, err := g.run("push", "-u", remote, "HEAD"); err != nil {
-			return fmt.Errorf("committed %s, but pushing failed: %w. Run git push when it can reach GitHub", sha[:7], err)
+		args := []string{"push"}
+		if _, e := g.run("rev-parse", "--verify", "@{u}"); e != nil {
+			args = append(args, "-u")
+		}
+		if _, err = g.run(append(args, remote, "HEAD:"+ref)...); err != nil {
+			return fmt.Errorf("committed %s, but pushing failed: %w. Review pending commits before pushing HEAD to %s on %s", sha[:7], err, ref, remote)
 		}
 		res.Pushed = true
+	} else {
+		// A clean index can also mean a previous push failed. Do not
+		// automatically push intervening commits on an unchanged retry.
+		tip, err := g.run("ls-remote", "--refs", remote, ref)
+		if err != nil {
+			return err
+		}
+		sha, _, ok := strings.Cut(tip, "\t")
+		if !ok {
+			return fmt.Errorf("publication is local only: %s has no %s; review pending commits and push first", remote, ref)
+		}
+		if _, err := g.run(append([]string{"diff", "--quiet", sha, "HEAD", "--"}, protected...)...); err != nil {
+			return fmt.Errorf("cannot confirm publication on %s/%s; check remote changes and pending commits before retrying", remote, branch)
+		}
 	}
 	if def := defaultBranch(g, remote); def != "" && def != branch {
 		fmt.Fprintf(errOut, "Warning: GitHub Pages deploys only from %s, and this is %s. The document goes live once it reaches %s.\n", def, branch, def)
@@ -412,14 +343,12 @@ func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
 		}
 	}
 	res.URL = site + slug + "/"
-	if artifact != nil {
-		delivered.Driver = "github"
-		delivered.URL = res.URL
-		delivered.VersionURL = fmt.Sprintf("%sv/%d/", res.URL, delivered.Version)
-		res.VersionURL = delivered.VersionURL
-		delivered.Commit = res.Commit
-		a.trackExternal(cmd, artifact, delivered, opts.urlFlag, "public")
-	}
+	delivered.Driver = "github"
+	delivered.URL = res.URL
+	delivered.VersionURL = fmt.Sprintf("%sv/%d/", res.URL, delivered.Version)
+	res.VersionURL = delivered.VersionURL
+	delivered.Commit = res.Commit
+	a.trackExternal(cmd, artifact, delivered, opts.urlFlag, "public")
 
 	out := cmd.OutOrStdout()
 	if a.jsonOut {
@@ -437,33 +366,19 @@ func (a *app) publishToGitHub(cmd *cobra.Command, opts pagesOptions) error {
 	return nil
 }
 
-// pagesWritten lists the files fw wrote for one publish, relative to the
-// repository with forward slashes: the latest copy, its v/N archive, and
-// the site index. Paths missing on disk are left out.
-func pagesWritten(top, rel string, files map[string]string, artifact *pub.Bundle, version int) []string {
-	var paths []string
-	if artifact != nil {
-		names := []string{"artifact.json"}
-		for _, f := range artifact.Manifest.Files {
-			names = append(names, f.Path)
-		}
-		for _, name := range names {
-			paths = append(paths, rel+"/"+name, fmt.Sprintf("%s/v/%d/%s", rel, version, name))
-		}
-		paths = append(paths, "published/index.html", "published/index.json")
-	} else {
-		for _, name := range files {
-			paths = append(paths, rel+"/"+name)
-		}
+func sitePaths(names []string) []string {
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = "published/" + name
 	}
-	kept := paths[:0]
-	for _, p := range paths {
-		if info, err := os.Lstat(filepath.Join(top, filepath.FromSlash(p))); err == nil && info.Mode().IsRegular() {
-			kept = append(kept, p)
-		}
-	}
-	sort.Strings(kept)
-	return kept
+	slices.Sort(paths)
+	return paths
+}
+
+// paths sends the exact filenames on stdin, including deletions. This
+// avoids argument size limits and treats glob characters literally.
+func (g gitRepo) paths(paths []string, args ...string) (string, error) {
+	return g.runInput(strings.NewReader(strings.Join(literal(paths), "\x00")+"\x00"), append(args, "--pathspec-from-file=-", "--pathspec-file-nul")...)
 }
 
 // literal stops git from reading glob characters in file names.
@@ -475,15 +390,9 @@ func literal(paths []string) []string {
 	return out
 }
 
-// addForce stages paths even when .gitignore matches them, in batches.
 func (g gitRepo) addForce(paths []string) error {
-	for start := 0; start < len(paths); start += 200 {
-		batch := paths[start:min(start+200, len(paths))]
-		if _, err := g.run(append([]string{"add", "-f", "--"}, literal(batch)...)...); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := g.paths(paths, "add", "-f")
+	return err
 }
 
 // notStaged returns the paths that are not in git's index.

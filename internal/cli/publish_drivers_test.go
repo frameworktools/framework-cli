@@ -450,3 +450,68 @@ func TestPublishFollowsLinksIntoPrivateFolders(t *testing.T) {
 		t.Errorf("uploaded %v", lastUpload)
 	}
 }
+
+func TestFolderProtectsSourcesAndVersions(t *testing.T) {
+	h := newHarness(t, nil)
+	root := h.app.home
+	write(t, root, "settings.yml", "publish:\n  default: local\n  destinations:\n    local: {driver: folder, path: site, visibility: public}\n")
+	write(t, root, "book/index.html", "initial")
+	publish := func(source string) error {
+		_, _, err := h.run(t, "", "publish", source, "--slug", "book", "--yes")
+		return err
+	}
+	if err := publish("book"); err != nil {
+		t.Fatal(err)
+	}
+	latest := filepath.Join(root, "site/book/index.html")
+	archive := filepath.Join(root, "site/book/v/1/index.html")
+	if err := os.Remove(latest); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish("book"); err != nil || readFile(t, latest) != "initial" {
+		t.Fatal("missing latest was not repaired", err)
+	}
+	if err := publish("site/book/index.html"); err == nil || !strings.Contains(err.Error(), "inside") {
+		t.Fatal(err)
+	}
+	write(t, root, "book/V/1/index.html", "overwrite")
+	if err := publish("book"); err == nil || readFile(t, archive) != "initial" {
+		t.Fatal("allowed reserved archive path", err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "book/V")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "site/book/index.html", "local edit")
+	if err := publish("book"); err == nil || readFile(t, latest) != "local edit" {
+		t.Fatal("lost local edit", err)
+	}
+	write(t, root, "site/book/index.html", "initial")
+	write(t, root, "site/book/v/1/index.html", "corrupt")
+	if err := publish("book"); err == nil {
+		t.Fatal("reported success with corrupt archive")
+	}
+	if _, err := os.Stat(filepath.Join(root, "site/book/v/2")); !os.IsNotExist(err) {
+		t.Fatal("created unintended version")
+	}
+}
+
+func TestS3LockContentionStopsBeforeSync(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\nif [ \"$2\" = put-object ]; then exit 1; fi\necho '{\"PolicyStatus\":{\"IsPublic\":true}}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "aws"), []byte(script), 0700); err != nil { // #nosec G306 -- fake CLI
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	h := newHarness(t, nil)
+	write(t, h.app.home, "settings.yml", "publish:\n  default: bucket\n  destinations:\n    bucket: {driver: s3, bucket: results, prefix: site, visibility: public}\n")
+	write(t, h.app.home, "report.html", "first")
+	_, _, err := h.run(t, "", "publish", "report.html", "--yes")
+	calls := readFile(t, log)
+	if err == nil || !strings.Contains(calls, "--key site/.framework-publish.lock --if-none-match *") || strings.Contains(calls, "s3 sync") || strings.Contains(calls, "delete-object") {
+		t.Fatal(calls, err)
+	}
+}

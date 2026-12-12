@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,12 +14,16 @@ import (
 )
 
 type Receipt struct {
-	Driver     string  `json:"driver"`
-	URL        string  `json:"url"`
-	Version    int     `json:"version"`
-	VersionURL string  `json:"version_url"`
-	Location   string  `json:"location,omitempty"`
-	Commit     *string `json:"commit,omitempty"`
+	// Paths relative to the site root, for staging only the delivered files.
+	NewVersion bool     `json:"-"`
+	Written    []string `json:"-"`
+	Removed    []string `json:"-"`
+	Driver     string   `json:"driver"`
+	URL        string   `json:"url"`
+	Version    int      `json:"version"`
+	VersionURL string   `json:"version_url"`
+	Location   string   `json:"location,omitempty"`
+	Commit     *string  `json:"commit,omitempty"`
 }
 
 // Copy rejects symlinks in either tree. Static destinations must not escape the site.
@@ -56,7 +61,26 @@ func Copy(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0644) // #nosec G306 -- published web files
+	// Replace the entry itself. A hard link in the latest copy must not
+	// let a republish change the archive (or any unrelated file).
+	return writePublished(dst, data)
+}
+
+func writePublished(dst string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(dst), ".fw-publish-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(0644) // #nosec G302 -- published web files
+	}
+	if closeErr := f.Close(); err != nil {
+		return err
+	} else if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), dst)
 }
 
 // Folder keeps every delivered bundle in an immutable v/N directory.
@@ -104,53 +128,153 @@ func Folder(b *Bundle, root, url string) (Receipt, error) {
 			n = v + 1
 		}
 	}
-	// Repeated identical content keeps the existing version and commit.
-	if oldData, e := os.ReadFile(filepath.Join(dest, "artifact.json")); e == nil {
-		var old Manifest
-		if json.Unmarshal(oldData, &old) == nil && reflect.DeepEqual(old.Files, b.Manifest.Files) && old.Title == b.Manifest.Title && reflect.DeepEqual(old.Description, b.Manifest.Description) && old.Kind == b.Manifest.Kind {
-			b.Manifest = old
-			if e = os.WriteFile(filepath.Join(b.Dir, "artifact.json"), oldData, 0644); e != nil { // #nosec G306 -- published web files
-				return Receipt{}, e
-			}
-			r := Receipt{Driver: "folder", Version: n - 1, Location: dest}
-			if url != "" {
-				r.URL = strings.TrimRight(url, "/") + "/" + b.Manifest.Slug + "/"
-				r.VersionURL = r.URL + "v/" + strconv.Itoa(n-1) + "/"
-			}
-			return r, nil
+	res := Receipt{Driver: "folder", Location: dest}
+	var old Manifest
+	oldData, e := os.ReadFile(filepath.Join(dest, "artifact.json"))
+	if e != nil && !os.IsNotExist(e) {
+		return Receipt{}, e
+	}
+	if e == nil {
+		if json.Unmarshal(oldData, &old) != nil || old.Slug != b.Manifest.Slug || n == 1 {
+			return Receipt{}, fmt.Errorf("invalid or missing archive for %s", dest)
+		}
+		previous := filepath.Join(versions, strconv.Itoa(n-1))
+		if err := verifyCopy(previous, old, oldData, false); err != nil {
+			return Receipt{}, err
+		}
+		if err := verifyCopy(dest, old, oldData, true); err != nil {
+			return Receipt{}, err
 		}
 	}
-	archive := filepath.Join(versions, strconv.Itoa(n))
-	if err = os.Mkdir(archive, 0750); err != nil {
-		return Receipt{}, err
+	same := old.Schema != "" && reflect.DeepEqual(old.Files, b.Manifest.Files) && old.Title == b.Manifest.Title && reflect.DeepEqual(old.Description, b.Manifest.Description) && old.Kind == b.Manifest.Kind
+	if same {
+		n--
+		b.Manifest = old
+		if err := os.WriteFile(filepath.Join(b.Dir, "artifact.json"), oldData, 0644); err != nil { // #nosec G306 -- published manifest
+			return Receipt{}, err
+		}
+	} else {
+		archive := filepath.Join(versions, strconv.Itoa(n))
+		if err = os.Mkdir(archive, 0750); err != nil {
+			return Receipt{}, err
+		}
+		if err = Copy(b.Dir, archive); err != nil {
+			_ = os.RemoveAll(archive)
+			return Receipt{}, err
+		}
 	}
-	if err = Copy(b.Dir, archive); err != nil {
-		return Receipt{}, err
+	res.NewVersion = !same
+	res.Version = n
+	slug := b.Manifest.Slug
+	current := map[string]bool{}
+	for _, f := range b.Manifest.Files {
+		current[f.Path] = true
 	}
-	// Remove stale latest files, preserving archives.
-	rows, err = os.ReadDir(dest)
-	if err != nil {
-		return Receipt{}, err
-	}
-	for _, r := range rows {
-		if r.Name() != "v" {
-			if err = os.RemoveAll(filepath.Join(dest, r.Name())); err != nil {
-				return Receipt{}, err
+	current["artifact.json"] = true
+	// Old names were verified against a walk, never remove a whole subtree.
+	for _, f := range old.Files {
+		if current[f.Path] {
+			continue
+		}
+		p := filepath.Join(dest, filepath.FromSlash(f.Path))
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return Receipt{}, err
+		}
+		res.Removed = append(res.Removed, slug+"/"+f.Path)
+		for parent := filepath.Dir(p); parent != dest; parent = filepath.Dir(parent) {
+			if os.Remove(parent) != nil {
+				break
 			}
 		}
 	}
 	if err = Copy(b.Dir, dest); err != nil {
 		return Receipt{}, err
 	}
+	for name := range current {
+		res.Written = append(res.Written, slug+"/"+name)
+		if res.NewVersion {
+			res.Written = append(res.Written, fmt.Sprintf("%s/v/%d/%s", slug, n, name))
+		}
+	}
+	res.Written = append(res.Written, ManagedIndexes(abs)...)
 	if err = Index(abs); err != nil {
 		return Receipt{}, err
 	}
-	res := Receipt{Driver: "folder", Version: n, Location: dest}
 	if url != "" {
 		res.URL = strings.TrimRight(url, "/") + "/" + b.Manifest.Slug + "/"
 		res.VersionURL = res.URL + "v/" + strconv.Itoa(n) + "/"
 	}
 	return res, nil
+}
+
+// verifyCopy checks the immutable archive and the latest copy before any
+// replacement. Missing latest files can be restored from the verified bundle.
+func verifyCopy(dir string, m Manifest, raw []byte, latest bool) error {
+	want := map[string]string{"artifact.json": Hash(raw)}
+	for _, f := range m.Files {
+		first, _, _ := strings.Cut(f.Path, "/")
+		if !fs.ValidPath(f.Path) || f.Path == "." || !filepath.IsLocal(f.Path) || strings.Contains(f.Path, "\\") || strings.EqualFold(first, "v") || strings.EqualFold(first, "artifact.json") {
+			return fmt.Errorf("invalid published path %q", f.Path)
+		}
+		want[f.Path] = f.SHA256
+	}
+	inside, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer inside.Close()
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if latest && rel == "v" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("unsupported published file %s", p)
+		}
+		if _, listed := want[rel]; !listed && (rel == ".DS_Store" || rel == "Thumbs.db" || rel == "desktop.ini") {
+			return nil
+		}
+		if _, ok := want[rel]; !ok {
+			return fmt.Errorf("unrecognized file %s; move it outside the published artifact first", p)
+		}
+		data, err := inside.ReadFile(filepath.FromSlash(rel))
+		if err != nil {
+			return err
+		}
+		if Hash(data) != want[rel] {
+			return fmt.Errorf("published file changed: %s", p)
+		}
+		delete(want, rel)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !latest && len(want) > 0 {
+		return fmt.Errorf("incomplete archive: %s", dir)
+	}
+	return nil
+}
+
+// ManagedIndexes lists the index paths Index is allowed to write.
+func ManagedIndexes(root string) []string {
+	var names []string
+	for _, name := range []string{"index.html", "index.json"} {
+		if ownIndex(root, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // isArtifact reports whether dir holds a framework.bundle/v1 artifact.json.
@@ -267,12 +391,12 @@ func Index(root string) error {
 	}
 	data, _ := json.MarshalIndent(manifests, "", "  ")
 	if ownIndex(root, "index.json") {
-		if err = os.WriteFile(filepath.Join(root, "index.json"), data, 0644); err != nil { // #nosec G306 -- published web files
+		if err = writePublished(filepath.Join(root, "index.json"), data); err != nil {
 			return err
 		}
 	}
 	if ownIndex(root, "index.html") {
-		return os.WriteFile(filepath.Join(root, "index.html"), []byte(page+"</ul></main></html>"), 0644) // #nosec G306 -- published web files
+		return writePublished(filepath.Join(root, "index.html"), []byte(page+"</ul></main></html>"))
 	}
 	return nil
 }

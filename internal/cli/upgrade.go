@@ -98,22 +98,17 @@ func newProjectUpgradeCmd(a *app) *cobra.Command {
 	return cmd
 }
 
-// upgradeRoot finds the project to upgrade: the nearest Framework project,
-// or the current folder when it holds an older project's settings, which
-// fw's other commands don't recognize.
+// upgradeRoot considers legacy markers at each level before moving to a
+// parent, so a nested legacy project wins over an upgraded ancestor.
 func (a *app) upgradeRoot() string {
-	if root := a.projectRoot(); root != "" {
-		return root
-	}
-	for _, rel := range []string{"settings.yaml", "settings.do"} {
-		if _, err := os.Stat(filepath.Join(a.cwd, rel)); err == nil {
-			return a.cwd
+	for dir := a.cwd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".framework")); err == nil || adopt.Existing(dir) != "" {
+			return dir
+		}
+		if filepath.Dir(dir) == dir {
+			return ""
 		}
 	}
-	if adopt.FrameworkConfig(filepath.Join(a.cwd, "config.yml")) {
-		return a.cwd
-	}
-	return ""
 }
 
 // upgradeStata plans, and with --apply makes, a Stata project's upgrade.

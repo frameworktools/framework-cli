@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/net/html"
 
 	"github.com/frameworktools/framework-cli/internal/cloud"
 	pub "github.com/frameworktools/framework-cli/internal/publish"
@@ -39,7 +41,7 @@ func (a *app) projectClient(flag string) (*cloud.Client, string, error) {
 	if token == "" {
 		return nil, "", &errNotLoggedIn{notLinked("nothing was published") + createHint}
 	}
-	server, err := a.server(flag, cloud.ProjectScope)
+	server, err := a.projectServer(root, flag)
 	if err != nil {
 		return nil, "", err
 	}
@@ -300,14 +302,47 @@ func planUpload(path, entrypoint string) (cloud.Upload, []string, error) {
 // resourceDirs lists the folders next to an HTML file whose names end in
 // _files and that the HTML refers to. Quarto names the folder after the
 // source document, which can differ from the HTML file's name.
-func resourceDirs(dir string, html []byte) []string {
+func resourceDirs(dir string, page []byte) []string {
+	refs := map[string]bool{}
+	add := func(raw string) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.IsAbs() || u.Host != "" || strings.HasPrefix(u.Path, "/") {
+			return
+		}
+		name, _, ok := strings.Cut(strings.TrimPrefix(u.Path, "./"), "/")
+		if ok {
+			refs[name] = true
+		}
+	}
+	z := html.NewTokenizer(bytes.NewReader(page))
+	for {
+		kind := z.Next()
+		if kind == html.ErrorToken {
+			break
+		}
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+			continue
+		}
+		for _, attr := range z.Token().Attr {
+			switch attr.Key {
+			case "src", "href", "poster", "data", "data-src", "xlink:href":
+				add(attr.Val)
+			case "srcset", "imagesrcset":
+				for _, item := range strings.Split(attr.Val, ",") {
+					if fields := strings.Fields(item); len(fields) > 0 {
+						add(fields[0])
+					}
+				}
+			}
+		}
+	}
 	entries, err := os.ReadDir(filepath.Join(dir, "."))
 	if err != nil {
 		return nil
 	}
 	var found []string
 	for _, e := range entries {
-		if e.IsDir() && strings.HasSuffix(e.Name(), "_files") && bytes.Contains(html, []byte(e.Name()+"/")) {
+		if e.IsDir() && strings.HasSuffix(e.Name(), "_files") && refs[e.Name()] {
 			found = append(found, e.Name())
 		}
 	}
@@ -487,7 +522,7 @@ func (a *app) publishPath(cmd *cobra.Command, path string, f publishFlags) error
 			if vis != "" && vis != "public" {
 				return usageError("private GitHub Pages access has not been confirmed; publishing stopped")
 			}
-			return a.publishToGitHub(cmd, pagesOptions{path: path, slug: slug, urlFlag: urlFlag, includePrivate: includePrivate, yes: yes, artifact: &opts})
+			return a.publishToGitHub(cmd, opts)
 		}
 		return a.publishStatic(cmd, destination, opts)
 	}

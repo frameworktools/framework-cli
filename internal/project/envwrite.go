@@ -8,6 +8,21 @@ import (
 	"strings"
 )
 
+// CheckEnvTarget refuses indirect writes before asking Cloud for a token.
+func CheckEnvTarget(dir string) error {
+	info, err := os.Lstat(filepath.Join(dir, ".env"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New(".env must be a regular file, not a link or special file")
+	}
+	return nil
+}
+
 // LinkCloud adds FW_PROJECT_TOKEN and FW_CLOUD_URL to the project's .env.
 // FW_CLOUD_URL is always the server that issued the token: a different or
 // empty value is replaced in place. A project that already has a token is
@@ -15,6 +30,9 @@ import (
 // Cloud's download leaves, is filled in; every other line is kept. It
 // returns the keys it set. The file is created with mode 0600.
 func LinkCloud(projectDir, token, url string) ([]string, error) {
+	if err := CheckEnvTarget(projectDir); err != nil {
+		return nil, err
+	}
 	path := filepath.Join(projectDir, ".env")
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -50,11 +68,17 @@ func LinkCloud(projectDir, token, url string) ([]string, error) {
 		}
 		text += strings.Join(add, "\n") + "\n"
 	}
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+	// Replace the entry, never truncate an existing (possibly hard-linked) file.
+	f, err := os.CreateTemp(projectDir, ".env-*")
+	if err != nil {
 		return nil, err
 	}
-	// WriteFile keeps an existing file's mode, and .env now holds a token
-	if err := os.Chmod(path, 0o600); err != nil {
+	defer os.Remove(f.Name())
+	_, writeErr := f.WriteString(text)
+	if err = errors.Join(writeErr, f.Close()); err != nil {
+		return nil, err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
 		return nil, err
 	}
 	return added, nil

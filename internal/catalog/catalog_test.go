@@ -214,3 +214,23 @@ func TestProblemsRefuseGitPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectLossyCatalogs(t *testing.T) {
+	for _, body := range []string{"- item\n", "data: [{path: old.csv}]\n", "data: {}\n---\nmore: keep\n", "data: {x: old.csv, x: new.csv}\n", "data: {x: [bad]}\n"} {
+		for _, split := range []bool{false, true} {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "settings.yml")
+			if split {
+				write(t, p, "data: registry.yml\n")
+				p = filepath.Join(dir, "registry.yml")
+			}
+			write(t, p, body)
+			if _, err := Open(dir); err == nil {
+				t.Errorf("accepted %q, split=%t", body, split)
+			}
+			if b, err := os.ReadFile(p); err != nil || string(b) != body {
+				t.Fatal("changed input")
+			}
+		}
+	}
+}

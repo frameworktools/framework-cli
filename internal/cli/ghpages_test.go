@@ -127,9 +127,16 @@ func TestPublishToGitHub(t *testing.T) {
 		t.Errorf("unchanged: %v\n%s", err, out)
 	}
 
-	// The folder is replaced whole, and a logged-in run asks the cloud.
+	// Unknown local files must survive a republish attempt.
 	write(t, root, "published/analysis/stale.html", "old")
 	write(t, root, "notebooks/analysis.html", `<html>new</html>`)
+	if _, _, err := h.run(t, "", "publish", "notebooks/analysis.html", "--to", "github", "--yes"); err == nil || readFile(t, filepath.Join(root, "published/analysis/stale.html")) != "old" {
+		t.Fatal("unrecognized file was not protected", err)
+	}
+	if err := os.Remove(filepath.Join(root, "published/analysis/stale.html")); err != nil {
+		t.Fatal(err)
+	}
+	// A logged-in run asks the cloud.
 	if _, _, err := h.run(t, "user-tok\n", "login", "--url", srv.URL, "--with-token", "--yes"); err != nil {
 		t.Fatal(err)
 	}
@@ -289,5 +296,49 @@ func TestPublishToGitHubCommitsIgnoredFiles(t *testing.T) {
 	missing, err := g.notStaged([]string{"published/report/index.html", "published/report/[x].html"})
 	if err != nil || len(missing) != 1 || missing[0] != "published/report/[x].html" {
 		t.Errorf("notStaged: %v %v", missing, err)
+	}
+}
+
+func TestPagesPushesOnlyReviewedPathsToSelectedRemote(t *testing.T) {
+	h := newHarness(t, nil)
+	root := linkedProject(t, h, fakeCloud(t).URL)
+	write(t, root, "report.html", "first")
+	remote := pagesRepo(t, root)
+	git := func(args ...string) string { return gitT(t, root, args...) }
+	git("config", "branch.main.pushRemote", "absent")
+	publish := func() error {
+		_, _, err := h.run(t, "", "publish", "report.html", "--to", "github", "--yes")
+		return err
+	}
+	before := remote("rev-parse", "main")
+	if err := publish(); err != nil {
+		t.Fatal(err)
+	}
+	if got := remote("show", "main:published/report/index.html"); got != "first" {
+		t.Fatal(got)
+	}
+	write(t, root, "published/index.html", "custom page")
+	write(t, root, "report.html", "second")
+	if err := publish(); err != nil {
+		t.Fatal(err)
+	}
+	if remote("show", "main:published/index.html") == "custom page" || git("diff", "--name-only", "--", "published/index.html") != "published/index.html" {
+		t.Fatal("committed a user index")
+	}
+	// Simulate a clean local commit that has not reached the remote.
+	remote("update-ref", "refs/heads/main", before)
+	if err := publish(); err == nil || !strings.Contains(err.Error(), "cannot confirm publication") {
+		t.Fatal(err)
+	}
+	if remote("rev-parse", "main") != before {
+		t.Fatal("pushed unreviewed commits")
+	}
+	git("config", "remote.origin.pushurl", "https://github.com/Other/repo.git")
+	if err := publish(); err == nil || !strings.Contains(err.Error(), "push URL differs") {
+		t.Fatal(err)
+	}
+	git("config", "--add", "remote.origin.pushurl", "https://github.com/Acme/study.git")
+	if err := publish(); err == nil || !strings.Contains(err.Error(), "multiple push URLs") {
+		t.Fatal(err)
 	}
 }

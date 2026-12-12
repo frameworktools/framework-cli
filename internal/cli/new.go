@@ -415,6 +415,9 @@ func linkProject(cmd *cobra.Command, link *cloudLink, dir string) error {
 
 // linkProjectTo is linkProject reporting to out.
 func linkProjectTo(cmd *cobra.Command, out io.Writer, link *cloudLink, dir string) error {
+	if err := project.CheckEnvTarget(dir); err != nil {
+		return err
+	}
 	token, url := link.token, link.url
 	if project.EnvValue(dir, "FW_PROJECT_TOKEN") != "" {
 		fmt.Fprintln(out, "Kept the FW_PROJECT_TOKEN already in .env; fw did not link the project again.")
